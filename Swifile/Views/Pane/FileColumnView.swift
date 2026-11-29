@@ -51,6 +51,8 @@ struct FileColumnView: View {
                                 onActivate()
                                 pane.selectionStore.replace(with: file.url)
                                 columnPreviewFile = file
+                                // 访达同款：选中文件后截掉本列右侧的旧目录列，只留预览列
+                                truncateColumns(after: dir)
                             },
                             onDoubleClickFile: { file in
                                 if file.isDirectory {
@@ -123,6 +125,17 @@ struct FileColumnView: View {
             updated.append(url)
         }
         columnDirs = updated
+    }
+
+    /// 选中某一列里的文件：截掉该列右侧的旧目录列。
+    /// 否则先点过目录展开了几列，再回头点同列的文件时，右侧会残留不再相关的空列。
+    /// 锚点用目录 URL 而不是下标：闭包会被跨帧复用，下标会失效（与 handleSelect 同理）。
+    private func truncateColumns(after columnDirectory: URL) {
+        guard let column = columnDirs.firstIndex(of: columnDirectory) else { return }
+        let updated = Array(columnDirs.prefix(column + 1))
+        if updated != columnDirs {
+            columnDirs = updated
+        }
     }
 }
 
