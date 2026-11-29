@@ -223,7 +223,8 @@ actor IconService {
     }
 
     /// 图片、PDF、视频、音频、文本和办公文档都交给 QuickLook；
-    /// 目录、包和符号链接仍用系统图标（与访达的别名/应用图标行为一致）。
+    /// 目录和包仍用系统图标。软链接/别名解析到目标后再出缩略图，
+    /// 左下角叠加访达同款的「别名」角标（访达对图片替身显示的也是目标缩略图）。
     nonisolated private static func quickLookThumbnail(
         path: String,
         size: CGFloat
@@ -233,18 +234,36 @@ actor IconService {
             .isDirectoryKey,
             .isPackageKey,
             .isSymbolicLinkKey,
+            .isAliasFileKey,
             .contentTypeKey
         ]
         guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
-        if values.isSymbolicLink == true || values.isDirectory == true {
-            return nil
+        if values.isDirectory == true { return nil }
+        let isLink = values.isSymbolicLink == true || values.isAliasFile == true
+
+        // 链接先解析到目标：QuickLook 缩略图展示目标内容。
+        // 目录枚举不跟随链接，解析后是目录的话仍回退系统图标。
+        var target = url
+        if values.isSymbolicLink == true {
+            target = url.resolvingSymlinksInPath()
+        } else if values.isAliasFile == true {
+            target = (try? URL(
+                resolvingAliasFileAt: url,
+                options: [.withoutUI, .withoutMounting]
+            )) ?? url
+        }
+        if target.path(percentEncoded: false) != url.path(percentEncoded: false) {
+            if (try? target.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                return nil
+            }
         }
 
-        let type = values.contentType ?? UTType(filenameExtension: url.pathExtension)
+        let type = (try? target.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: target.pathExtension)
         guard let type, Self.supportsQuickLookThumbnail(type) else { return nil }
 
         let request = QLThumbnailGenerator.Request(
-            fileAt: url,
+            fileAt: target,
             size: CGSize(width: size, height: size),
             scale: 2,
             representationTypes: .thumbnail
@@ -253,7 +272,127 @@ actor IconService {
             .generateBestRepresentation(for: request) else {
             return nil
         }
-        return Self.thumbnailImage(from: representation.cgImage, maxPointSize: size)
+        let base = Self.thumbnailImage(from: representation.cgImage, maxPointSize: size)
+        guard isLink else { return base }
+        // 位图合成必须在主线程（NSImage.lockFocus 的线程要求）
+        return await MainActor.run { Self.aliasBadged(base, size: size) }
+    }
+
+    /// 系统别名角标在图标画布上的位置比例（对 256pt 的系统别名文件夹图标实测）
+    private static let aliasBadgeRect = NSRect(x: 0.023, y: 0.031, width: 0.238, height: 0.238)
+
+    /// 官方「别名」角标素材：CoreTypes 里的 AliasBadgeIcon.icns（白圆底 + 箭头）
+    @MainActor
+    private struct AliasBadgeRenderer {
+        let image: NSImage
+        /// 白圆底在素材画布中的位置比例（运行时实测，素材升级不用改代码）
+        let artworkRect: NSRect
+    }
+
+    @MainActor
+    private static var aliasBadgeRenderer: AliasBadgeRenderer?
+
+    /// 缩略图左下角贴「别名」角标：素材直接取系统 CoreTypes 的 AliasBadgeIcon，
+    /// 合成时把素材的可见区域按比例对齐到系统图标上的角标位置，与文件夹链接完全同款。
+    @MainActor
+    private static func aliasBadged(_ base: NSImage, size: CGFloat) -> NSImage {
+        if aliasBadgeRenderer == nil {
+            aliasBadgeRenderer = loadAliasBadgeRenderer()
+        }
+        let composite = NSImage(size: NSSize(width: size, height: size))
+        composite.lockFocus()
+        base.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+        if let renderer = aliasBadgeRenderer {
+            // 等比缩放素材，让它的可见圆底直径对齐系统角标直径，圆心对齐系统角标圆心
+            let scale = aliasBadgeRect.width / renderer.artworkRect.width
+            let drawSize = NSSize(width: size * scale, height: size * scale)
+            let origin = NSPoint(
+                x: aliasBadgeRect.midX * size - renderer.artworkRect.midX * drawSize.width,
+                y: aliasBadgeRect.midY * size - renderer.artworkRect.midY * drawSize.height
+            )
+            renderer.image.draw(
+                in: NSRect(origin: origin, size: drawSize),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1
+            )
+        }
+        composite.unlockFocus()
+        return composite
+    }
+
+    /// 加载官方角标素材并实测白圆底的位置
+    @MainActor
+    private static func loadAliasBadgeRenderer() -> AliasBadgeRenderer? {
+        let bundle = URL(fileURLWithPath: "/System/Library/CoreServices/CoreTypes.bundle")
+        guard let icns = Bundle(url: bundle)?.url(
+            forResource: "AliasBadgeIcon",
+            withExtension: "icns"
+        ), let image = NSImage(contentsOfFile: icns.path) else {
+            return nil
+        }
+        guard let artworkRect = measureWhiteCircle(of: image, at: 256) else { return nil }
+        return AliasBadgeRenderer(image: image, artworkRect: artworkRect)
+    }
+
+    /// 渲染素材位图并返回白色圆底的包围盒（NSImage 坐标，y 向上）
+    @MainActor
+    private static func measureWhiteCircle(of image: NSImage, at side: CGFloat) -> NSRect? {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(side),
+            pixelsHigh: Int(side),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let rep else { return nil }
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let cg = rep.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        guard let context else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var minX = width, maxX = 0, minY = height, maxY = 0
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                if pixels[i + 3] > 240,
+                   pixels[i] > 235, pixels[i + 1] > 235, pixels[i + 2] > 235 {
+                    minX = min(minX, x)
+                    maxX = max(maxX, x)
+                    minY = min(minY, y)
+                    maxY = max(maxY, y)
+                }
+            }
+        }
+        guard maxX > minX, maxY > minY else { return nil }
+        // 像素行自顶向下（y=0 是图顶部），换算成 NSImage 的 y 向上坐标
+        return NSRect(
+            x: Double(minX) / Double(width),
+            y: 1 - Double(maxY) / Double(height),
+            width: Double(maxX - minX) / Double(width),
+            height: Double(maxY - minY) / Double(height)
+        )
     }
 
     /// QuickLook 返回的位图保持原图比例。NSImage 的逻辑尺寸必须一起按比例设置，

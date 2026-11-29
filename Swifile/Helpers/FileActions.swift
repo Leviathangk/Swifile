@@ -48,7 +48,19 @@ enum FileActions {
     static func open(_ files: [FileItem], openDirectory: (FileItem) -> Void) {
         for file in files {
             if file.isDirectory {
-                openDirectory(file)
+                // 别名目录先解析到真实路径再进入：对别名路径本身做目录枚举不可靠。
+                // 符号链接目录可以直接进入（contentsOfDirectory 会跟随链接）。
+                let target: URL
+                if file.isAlias,
+                   let resolved = try? URL(
+                        resolvingAliasFileAt: file.url,
+                        options: [.withoutUI, .withoutMounting]
+                   ) {
+                    target = resolved
+                } else {
+                    target = file.url
+                }
+                openDirectory(target == file.url ? file : FileItem.make(url: target))
             } else {
                 openFile(at: file.url)
             }
@@ -115,11 +127,60 @@ enum FileActions {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    /// 推出磁盘（侧栏右键 / ⌘E）。只对系统标记为「可推出」的卷生效：
+    /// 内置盘与启动卷调用会被拒绝，返回带说明的错误由调用方提示。
+    /// 成功返回 nil，之后靠 `NSWorkspace.didUnmountNotification` 自动刷新侧栏。
+    static func ejectVolume(at url: URL) -> Error? {
+        let values = try? url.resourceValues(forKeys: [.volumeIsEjectableKey])
+        guard values?.volumeIsEjectable == true else {
+            return NSError(
+                domain: "com.swifile.app",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "该磁盘不支持推出。"]
+            )
+        }
+        do {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
     /// 拷贝单个路径（空白区域右键用）
     static func copyPath(_ url: URL) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(url.path(percentEncoded: false), forType: .string)
+    }
+
+    /// 软链接/别名指向的真实目标；解析失败回退链接自身路径
+    static func originalTarget(of file: FileItem) -> URL {
+        guard file.isLink else { return file.url }
+        if file.isSymbolicLink {
+            return file.url.resolvingSymlinksInPath()
+        }
+        return (try? URL(
+            resolvingAliasFileAt: file.url,
+            options: [.withoutUI, .withoutMounting]
+        )) ?? file.url
+    }
+
+    /// 拷贝链接目标（原文件/原目录）的真实路径
+    static func copyOriginalPath(of file: FileItem) {
+        copyPath(originalTarget(of: file))
+    }
+
+    /// 跳转到链接目标：目录直接进入，文件跳到所在目录并选中（访达「显示原身」同款语义）
+    static func goToOriginal(of file: FileItem, in pane: PaneState) {
+        let target = originalTarget(of: file)
+        let values = try? target.resourceValues(forKeys: [.isDirectoryKey])
+        if values?.isDirectory == true {
+            pane.navigate(to: target)
+        } else {
+            pane.navigate(to: target.deletingLastPathComponent())
+            pane.selectWhenAvailable([target])
+        }
     }
 
     // MARK: - 新建文件夹
@@ -254,6 +315,8 @@ enum FileMenuCommand: String {
     case cut
     case paste
     case copyPath
+    case copyOriginalPath
+    case goToOriginal
     case duplicate
     case rename
     case addToQuickAccess
@@ -275,6 +338,8 @@ enum FileMenuCommand: String {
         case .cut: return "剪切"
         case .paste: return "粘贴"
         case .copyPath, .copyDirectoryPath: return "拷贝路径"
+        case .copyOriginalPath: return "拷贝原路径"
+        case .goToOriginal: return "跳转到原路径"
         case .duplicate: return "制作副本"
         case .rename: return "重命名"
         case .addToQuickAccess: return "添加到快速访问"
@@ -296,6 +361,8 @@ enum FileMenuCommand: String {
         case .cut: return "scissors"
         case .paste: return "doc.on.clipboard"
         case .copyPath, .copyDirectoryPath: return "link"
+        case .copyOriginalPath: return "link.badge.plus"
+        case .goToOriginal: return "arrow.turn.down.left"
         case .duplicate: return "plus.square.on.square"
         case .rename: return "pencil"
         case .addToQuickAccess: return "pin"
@@ -352,10 +419,13 @@ enum FileMenuLayout {
     /// 行菜单：右击文件或文件夹。
     /// `拷贝`/`剪切`/`粘贴` 与 `制作副本` 相邻——它们都是「弄出另一份」，
     /// 之前被 `重命名` 隔开，找起来要跳。
+    /// 行菜单分组：打开 → 改动 → 定位 → 收集 → 删除。
+    /// 「拷贝原路径」「跳转到原路径」只在右击单个软链接/别名时出现，
+    /// 都属于「去目标处操作」的定位组。
     static let fileGroups: [[FileMenuCommand]] = [
         [.open, .openWith, .quickLook],
         [.rename, .duplicate, .copy, .cut, .paste],
-        [.copyPath, .revealInFinder, .openInTerminal],
+        [.copyPath, .copyOriginalPath, .goToOriginal, .revealInFinder, .openInTerminal],
         [.addToQuickAccess, .addToStaging],
         [.moveToTrash],
     ]
@@ -398,6 +468,12 @@ struct FileContextMenu: View {
     private var pasteTarget: URL? {
         guard files.count == 1, let first = files.first, first.isDirectory else { return nil }
         return first.url
+    }
+
+    /// 右击单个软链接/别名时才显示「拷贝原路径」「跳转到原路径」
+    private var singleLink: FileItem? {
+        guard files.count == 1, let first = files.first, first.isLink else { return nil }
+        return first
     }
 
     var body: some View {
@@ -451,6 +527,18 @@ struct FileContextMenu: View {
             }
         case .copyPath:
             FileMenuButton(command: .copyPath) { FileActions.copyPaths(files) }
+        case .copyOriginalPath:
+            if let link = singleLink {
+                FileMenuButton(command: .copyOriginalPath) {
+                    FileActions.copyOriginalPath(of: link)
+                }
+            }
+        case .goToOriginal:
+            if let link = singleLink {
+                FileMenuButton(command: .goToOriginal) {
+                    FileActions.goToOriginal(of: link, in: pane)
+                }
+            }
         case .revealInFinder:
             FileMenuButton(command: .revealInFinder) { FileActions.revealInFinder(files) }
         case .openInTerminal:

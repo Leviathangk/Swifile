@@ -1,0 +1,387 @@
+import SwiftUI
+import AppKit
+
+
+// MARK: - 名称 Cell（展开三角 + 图标 + 层级缩进）
+
+/// 名称列单元格：三角、图标、文件名作为一个整体按层级右移，展开的子项与访达一致地整体缩进。
+/// 三角由独立按钮承载：点击只展开/折叠，既不改动表格选中，也不用和双击手势抢响应。
+final class FileNameCell: NSTableCellView {
+    /// 每一层的缩进宽度
+    private static let indentPerLevel: CGFloat = 14
+    /// 三角占位宽度；同层级的文件与目录因此对齐到同一条竖线
+    private static let disclosureSlot: CGFloat = 16
+    /// 图标尺寸与图标槽宽度
+    private static let iconSize: CGFloat = 16
+    private static let iconSlot: CGFloat = 20
+
+    private let disclosure = NSButton()
+    private var onToggle: (() -> Void)?
+    /// 三角左边缘约束，按层级调整
+    private var disclosureLeading: NSLayoutConstraint?
+
+    // 图标加载状态（随单元格复用一并重置）
+    var currentPath: String = ""
+    /// 当前图标对应的目录 generation；外部刷新后即使路径不变也要重新取图
+    var loadedGeneration: UInt64 = 0
+    /// 当前单元格是否已显示真实图标（false 表示仍在显示占位图）
+    var hasLoadedIcon = false
+    private(set) var token: UInt64 = 0
+    var iconTask: Task<Void, Never>?
+
+    func nextToken() -> UInt64 {
+        token &+= 1
+        return token
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+
+        disclosure.isBordered = false
+        disclosure.imagePosition = .imageOnly
+        disclosure.imageScaling = .scaleProportionallyDown
+        disclosure.contentTintColor = .secondaryLabelColor
+        disclosure.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        disclosure.target = self
+        disclosure.action = #selector(handleToggle)
+        disclosure.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(disclosure)
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.imageAlignment = .alignCenter
+        addSubview(icon)
+        imageView = icon
+
+        let label = NSTextField(labelWithString: "")
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .labelColor
+        addSubview(label)
+        textField = label
+
+        let leading = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2)
+        disclosureLeading = leading
+        NSLayoutConstraint.activate([
+            leading,
+            disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
+            disclosure.widthAnchor.constraint(equalToConstant: Self.disclosureSlot),
+            disclosure.heightAnchor.constraint(equalToConstant: Self.disclosureSlot),
+
+            icon.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: Self.iconSize),
+            icon.heightAnchor.constraint(equalToConstant: Self.iconSize),
+
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.iconSlot - Self.iconSize),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func prepareForReuse() {
+        iconTask?.cancel()
+        iconTask = nil
+        currentPath = ""
+        loadedGeneration = 0
+        hasLoadedIcon = false
+        super.prepareForReuse()
+    }
+
+    func configure(
+        name: String,
+        depth: Int,
+        isDirectory: Bool,
+        isExpanded: Bool,
+        isExpanding: Bool,
+        onToggle: @escaping () -> Void
+    ) {
+        textField?.stringValue = name
+        self.onToggle = onToggle
+
+        // 三角、图标、文字整体右移：缩进作用于整个内容块，而不是只推文字
+        let indent = CGFloat(max(0, depth)) * Self.indentPerLevel
+        disclosureLeading?.constant = 2 + indent
+
+        guard isDirectory else {
+            disclosure.isHidden = true
+            disclosure.image = nil
+            return
+        }
+        disclosure.isHidden = false
+        disclosure.alphaValue = isExpanding ? 0.35 : 1
+        disclosure.image = NSImage(
+            systemSymbolName: isExpanded ? "chevron.down" : "chevron.right",
+            accessibilityDescription: isExpanded ? "折叠" : "展开"
+        )
+    }
+
+    /// 选中行背景被强调时三角转为白色，与系统列表的对比表现一致
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            disclosure.contentTintColor = backgroundStyle == .emphasized
+                ? .alternateSelectedControlTextColor
+                : .secondaryLabelColor
+        }
+    }
+
+    @objc private func handleToggle() {
+        onToggle?()
+    }
+}
+
+// MARK: - 行视图
+
+/// 行选中高亮跟随「窗格活动 + 键盘焦点在内容区」：两者都满足才用强调色。
+/// 焦点不在内容区（例如刚点了搜索框）时降到弱化色，避免两块高亮同时出现。
+/// 状态在绘制时实时查询，不用推送：漏掉一次变更通知就会把错误的高亮留在屏幕上。
+final class PaneRowView: NSTableRowView {
+    /// 查询当前是否应当用强调色画选中
+    var emphasizedProvider: (() -> Bool)?
+
+    /// 选中块的内缩与圆角：访达的选中不是通栏直角块，而是左右留白、四角微圆。
+    /// 系统默认 drawSelection 画的是铺满整行的矩形，这里自己画。
+    private static let selectionInsetX: CGFloat = 4
+    private static let selectionInsetY: CGFloat = 1
+    private static let selectionCornerRadius: CGFloat = 5
+
+    override var isEmphasized: Bool {
+        get {
+            // 窗口失去焦点时，系统把选中整体降为弱化色
+            guard window?.isKeyWindow ?? true else { return false }
+            return emphasizedProvider?() ?? true
+        }
+        set { super.isEmphasized = newValue }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        // 行的 bounds 比可视区宽：style = .inset 的表格会在内容右侧留出内边距，
+        // 行的 frame 宽度 = 列宽合计 + 内边距。直接按 bounds 画，右边那点内缩
+        // 就落进内边距里、被可视区裁掉，看起来只有左边有留白。
+        // 以「这一行真正可见的范围」为准，左右留白才会对称。
+        let drawBounds = visibleRect.isEmpty ? bounds : visibleRect
+        let rect = drawBounds.insetBy(dx: Self.selectionInsetX, dy: Self.selectionInsetY)
+        guard rect.width > 0, rect.height > 0 else { return }
+
+        // isEmphasized 已综合窗格焦点与窗口焦点，直接取系统选中色
+        let fill = isEmphasized
+            ? NSColor.selectedContentBackgroundColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor
+        fill.setFill()
+        NSBezierPath(
+            roundedRect: rect,
+            xRadius: Self.selectionCornerRadius,
+            yRadius: Self.selectionCornerRadius
+        ).fill()
+    }
+}
+
+// MARK: - 自定义 NSTableView
+
+final class SwifileTableView: NSTableView {
+    var onEmptyAreaClick: (() -> Void)?
+    var onRowClickActivate: (() -> Void)?
+    /// 空白区域使用的菜单（作用于当前目录）
+    var emptyAreaMenu: NSMenu?
+    /// 键盘焦点进入/离开表格
+    var onFocusChange: ((Bool) -> Void)?
+
+
+    /// 本次 / 上一次 mouseDown 落到的行（-1 表示空白区域）；双击校验用
+    private(set) var lastClickRow = -1
+    private(set) var previousClickRow = -1
+
+    /// 双击打开某一行：cc >= 2 的点击由本视图自判后回调，不再走原生 doubleAction
+    var onRowDoubleClick: ((Int) -> Void)?
+
+    /// 双击校验：系统的 clickCount 判定不看两次点击是否落在同一行，快速点相邻两行
+    /// （点第一行再点第二行）也会累计成双击、把第二行打开。这里要求「触发双击的
+    /// 这次点击」与「上一次点击」落在同一行才算双击；校验后重置记录，防止三击再触发一次。
+    func consumeDoubleClick(row: Int) -> Bool {
+        defer {
+            previousClickRow = -1
+            lastClickRow = -1
+        }
+        return previousClickRow == row
+    }
+
+    /// 空白区域给目录级操作，行上仍用文件菜单。
+    /// 空白区域右键先清掉高亮：菜单作用于目录，残留的选中行会让人误以为作用于那个文件。
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        if row(at: point) < 0, let emptyAreaMenu {
+            deselectAll(nil)
+            return emptyAreaMenu
+        }
+        return super.menu(for: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        let clickedRow = row(at: localPoint)
+        // 点击行序：双击校验要知道「本次」与「上一次」分别落在哪一行
+        previousClickRow = lastClickRow
+        lastClickRow = clickedRow
+        if clickedRow < 0 {
+            onEmptyAreaClick?()
+            deselectAll(nil)
+        } else {
+            // 先完成选中，再切换窗格焦点。焦点切换会带动一轮窗口重绘，
+            // 排在选中之前会让点击那一行的反馈慢半拍。
+            if !NSEvent.modifierFlags.contains(.command), !NSEvent.modifierFlags.contains(.shift) {
+                selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+            }
+            onRowClickActivate?()
+            // 双击起手的点击（clickCount >= 2）不交给 NSTableView 的默认处理：
+            // 1. 它会把「第一击的行 + 当前行」一起选中，快速点相邻两行会出现两行同时高亮；
+            // 2. 它的内部跟踪循环（等 mouseUp）会占住事件派发，快速连点时后续点击延迟几百毫秒；
+            // 3. 不交给它也就不会再有 doubleAction，双击打开改由这里判定并回调。
+            // 双击成立条件：与上一次点击落在同一行（系统的 clickCount 不区分落在哪一行）。
+            if event.clickCount >= 2,
+               !NSEvent.modifierFlags.contains(.command),
+               !NSEvent.modifierFlags.contains(.shift) {
+                let sameRow = previousClickRow == clickedRow
+                // 重置行序，防止三击再打开一次
+                previousClickRow = -1
+                lastClickRow = -1
+                if sameRow {
+                    onRowDoubleClick?(clickedRow)
+                }
+                return
+            }
+            super.mouseDown(with: event)
+        }
+    }
+
+    /// 改名框跟随布局：行位置随列宽与滚动变化，由外部在 layout/滚动时回调
+    var renameFieldLayoutHandler: (() -> Void)?
+
+    /// 键盘焦点进入/离开表格：选中色要跟着焦点变强调或弱化
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocusChange?(true) }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onFocusChange?(false) }
+        return resigned
+    }
+
+    override func layout() {
+        super.layout()
+        syncColumnsForVisibleWidth()
+        // 改名框是表格子视图，行位置随列宽/滚动变化，每帧重新贴一次
+        renameFieldLayoutHandler?()
+    }
+
+    /// 侧栏展开动画期间，右侧内容区只逐帧右移、宽度到动画结束才提交，
+    /// 表格的 clip 宽度全程不变；因此监听滚动视图的原点/尺寸变化，
+    /// 用「窗口右边缘 − 表格起点」算出真正可见宽度，提前收缩名称列。
+    private var frameObservers: [NSObjectProtocol] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installFrameObserversIfNeeded()
+    }
+
+    private func installFrameObserversIfNeeded() {
+        guard frameObservers.isEmpty, let scrollView = enclosingScrollView else { return }
+        scrollView.postsFrameChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
+        let center = NotificationCenter.default
+        let handler: (Notification) -> Void = { [weak self] _ in
+            self?.syncColumnsForVisibleWidth()
+            // 滚动或窗口尺寸变化时，改名框要跟着那一行走
+            self?.renameFieldLayoutHandler?()
+        }
+        for (name, object) in [
+            (NSView.frameDidChangeNotification, scrollView),
+            (NSView.frameDidChangeNotification, scrollView.contentView),
+            (NSView.boundsDidChangeNotification, scrollView.contentView)
+        ] {
+            frameObservers.append(
+                center.addObserver(forName: name, object: object, queue: .main, using: handler)
+            )
+        }
+    }
+
+    deinit {
+        for observer in frameObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// 名称列吸收剩余宽度（访达同款）。
+    /// 宽度基准取「真正可见的宽度」而不是 clip 宽度：侧栏展开动画期间
+    /// clip 宽度不变、只有起点右移，用 clip 宽度算会让右侧列被推出窗口。
+    /// 名称列按绝对值计算（不做差值累加），避免动画中间帧把列宽推歪；
+    /// 名称压到 minWidth 后仍溢出时，右侧列依次压到 minWidth 兜底。
+    func syncColumnsForVisibleWidth() {
+        guard let scrollView = enclosingScrollView, let window else { return }
+        let clipWidth = scrollView.contentView.bounds.width
+        guard clipWidth > 1 else { return }
+        let originX = scrollView.convert(.zero, to: window.contentView).x
+        let windowWidth = window.contentView?.bounds.width ?? window.frame.width
+        let visibleWidth = min(clipWidth, max(0, windowWidth - originX))
+        guard visibleWidth > 1 else { return }
+
+        guard let nameCol = tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("name")) else { return }
+        let fixedColumns = tableColumns.filter { $0 !== nameCol }
+
+        let othersWidth = fixedColumns.reduce(0) { $0 + $1.width }
+        let target = max(visibleWidth - othersWidth, nameCol.minWidth)
+        if abs(nameCol.width - target) > 0.5 {
+            nameCol.width = target
+        }
+
+        // 名称列压到 minWidth 还放不下时，右侧列依次压到 minWidth 兜底
+        var overflow = tableColumns.reduce(0) { $0 + $1.width } - visibleWidth
+        if overflow > 0 {
+            for col in fixedColumns {
+                let shrinkable = col.width - col.minWidth
+                guard shrinkable > 0 else { continue }
+                let shrink = min(shrinkable, overflow)
+                col.width -= shrink
+                overflow -= shrink
+                if overflow <= 0 { break }
+            }
+        }
+    }
+}
+
+// MARK: - 表头
+
+final class FileTableHeaderView: NSTableHeaderView {
+    override func draw(_ dirtyRect: NSRect) {
+        // 跟随系统外观取色，避免硬编码浅色在深色模式下错色
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+        super.draw(dirtyRect)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: 24)
+    }
+}
+
+extension NSColor {
+    convenience init(hex: String) {
+        let hex = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        var rgb: UInt64 = 0
+        Scanner(string: hex).scanHexInt64(&rgb)
+        self.init(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255.0,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(rgb & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+}

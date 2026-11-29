@@ -166,7 +166,7 @@ final class PaneState: Identifiable {
 
     /// 导航到指定目录；缓存命中时立即使用快照，未命中时异步加载。
     func navigate(to url: URL) {
-        let normalized = Self.normalizeDirectoryURL(url)
+        let normalized = Self.normalizeDirectoryURL(Self.resolvingDirectoryLinks(url))
         if Self.pathKey(normalized) == Self.pathKey(currentDirectory), hasLoadedOnce {
             selectionStore.clear()
             return
@@ -331,7 +331,9 @@ final class PaneState: Identifiable {
     }
 
     private func beginNavigation(to directory: URL) {
-        let directory = Self.normalizeDirectoryURL(directory)
+        // 统一入口先解析链接（前进/后退/地址栏输入都走这里）：
+        // 目录枚举与 FSEvents 监听都不跟随软链接，软链接路径必须换成目标真实路径。
+        let directory = Self.normalizeDirectoryURL(Self.resolvingDirectoryLinks(directory))
         loadTask?.cancel()
         rebuildTask?.cancel()
         externalRefreshTask?.cancel()
@@ -911,7 +913,58 @@ final class PaneState: Identifiable {
         )
     }
 
+    /// 进入目录前解析链接：目录枚举与 FSEvents 监听都不跟随软链接
+    /// （探针实测 `contentsOfDirectory` 对软链接路径抛 ENOTDIR），
+    /// 访达进入链接目录后路径栏显示的也是目标路径。
+    private static func resolvingDirectoryLinks(_ url: URL) -> URL {
+        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isAliasFileKey])
+        if values?.isAliasFile == true {
+            return (try? URL(
+                resolvingAliasFileAt: url,
+                options: [.withoutUI, .withoutMounting]
+            )) ?? url
+        }
+        if values?.isSymbolicLink == true {
+            return url.resolvingSymlinksInPath()
+        }
+        return url
+    }
+
     nonisolated static func pathKey(_ url: URL) -> String {
         url.standardizedFileURL.path(percentEncoded: false)
+    }
+
+    // MARK: - 键盘方向键移动选中
+
+    /// 键盘移动选中后的「滚动到可见」请求：图标网格据此把新选中项滚进视野。
+    /// 方向键移动选中、预览翻页都走这里，其它选中变化不触发滚动。
+    struct KeyboardReveal: Equatable {
+        let url: URL
+        let token: Int
+    }
+
+    private(set) var keyboardReveal: KeyboardReveal? = nil
+    @ObservationIgnored private var keyboardRevealToken = 0
+
+    /// 方向键移动选中：在显示顺序（filteredFiles）里按 offset 平移，越界停住。
+    /// 返回移动后的选中项；目录为空时返回 nil。
+    /// 分栏视图的选中不在 filteredFiles 里，此时从第一项（负方向为最后一项）开始。
+    @discardableResult
+    func moveSelection(_ offset: Int) -> FileItem? {
+        let files = filteredFiles
+        guard !files.isEmpty else { return nil }
+
+        let nextIndex: Int
+        if let current = files.firstIndex(where: { selectionStore.urls.contains($0.url) }) {
+            nextIndex = min(max(current + offset, 0), files.count - 1)
+        } else {
+            nextIndex = offset >= 0 ? 0 : files.count - 1
+        }
+
+        let target = files[nextIndex]
+        selectionStore.set([target.url])
+        keyboardRevealToken &+= 1
+        keyboardReveal = KeyboardReveal(url: target.url, token: keyboardRevealToken)
+        return target
     }
 }

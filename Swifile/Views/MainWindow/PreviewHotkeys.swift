@@ -92,6 +92,22 @@ final class PreviewHotkeyView: NSView {
             return nil
         }
 
+        // 方向键：预览打开时翻页——在显示顺序里移动选中并刷新预览，
+        // 选中经 SelectionStore 同步回各视图（列表视图的原生方向键此时也由这里接管）。
+        if preview.item != nil {
+            let activePane = paneFocus.activePane
+            switch event.keyCode {
+            case 125, 124: // ↓ →
+                if let target = activePane.moveSelection(1) { preview.item = target }
+                return nil
+            case 126, 123: // ↑ ←
+                if let target = activePane.moveSelection(-1) { preview.item = target }
+                return nil
+            default:
+                break
+            }
+        }
+
         return event
     }
 }

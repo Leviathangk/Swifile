@@ -148,7 +148,8 @@ private struct PaneBodyView: View {
                     preview: preview,
                     directory: pane.currentDirectory,
                     pane: pane,
-                    renameRequest: pane.renameRequest
+                    renameRequest: pane.renameRequest,
+                    keyboardReveal: pane.keyboardReveal
                 )
                 .equatable()
 

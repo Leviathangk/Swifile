@@ -49,6 +49,13 @@ struct FileItem: Identifiable, Hashable, Sendable {
     let formattedDate: String
     let fileType: String
     let fileExtension: String
+    /// 符号链接（macOS 快捷方式）：指向目录时 isDirectory 也为 true
+    let isSymbolicLink: Bool
+    /// 访达老式别名文件（非符号链接）：打开/进入前需要解析到目标
+    let isAlias: Bool
+
+    /// 软链接或别名：右键菜单据此显示「拷贝原路径」「跳转到原路径」
+    var isLink: Bool { isSymbolicLink || isAlias }
     /// 展示层级：0 为顶层，展开的子项逐级递增，仅用于列表缩进
     let depth: Int
 
@@ -84,6 +91,8 @@ struct FileItem: Identifiable, Hashable, Sendable {
         formattedSize: String,
         formattedDate: String,
         fileType: String,
+        isSymbolicLink: Bool = false,
+        isAlias: Bool = false,
         depth: Int = 0
     ) {
         let normalizedURL = url.standardizedFileURL
@@ -100,6 +109,8 @@ struct FileItem: Identifiable, Hashable, Sendable {
         self.formattedDate = formattedDate
         self.fileType = fileType
         self.fileExtension = normalizedURL.pathExtension.lowercased()
+        self.isSymbolicLink = isSymbolicLink
+        self.isAlias = isAlias
         self.depth = depth
     }
 
@@ -117,6 +128,8 @@ struct FileItem: Identifiable, Hashable, Sendable {
             formattedSize: formattedSize,
             formattedDate: formattedDate,
             fileType: fileType,
+            isSymbolicLink: isSymbolicLink,
+            isAlias: isAlias,
             depth: depth
         )
     }
@@ -138,6 +151,8 @@ extension FileItem {
         .isDirectoryKey,
         .isPackageKey,
         .isHiddenKey,
+        .isSymbolicLinkKey,
+        .isAliasFileKey,
         .fileSizeKey,
         .contentModificationDateKey,
         .creationDateKey
@@ -169,12 +184,34 @@ extension FileItem {
         let normalized = url.standardizedFileURL
         let name = normalized.lastPathComponent
         let isPackage = values.isPackage ?? false
-        let isDirectory = (values.isDirectory ?? false) && !isPackage
-        let rawSize = isDirectory ? nil : values.fileSize.map(Int64.init)
+        // URL 资源值不跟随链接：指向目录的符号链接/别名在这里 isDirectory == false，
+        // 必须跟随链接补判一次目标类型（探针实测，见 docs/plans/finder-parity.md）。
+        // 只有链接条目才付出这次 stat，普通条目零开销。
+        let isSymbolicLink = values.isSymbolicLink ?? false
+        let isAlias = values.isAliasFile ?? false
+        var linkTargetIsDirectory = false
+        if isSymbolicLink {
+            var targetIsDirectory: ObjCBool = false
+            linkTargetIsDirectory = FileManager.default.fileExists(
+                atPath: normalized.path(percentEncoded: false),
+                isDirectory: &targetIsDirectory
+            ) && targetIsDirectory.boolValue
+        } else if isAlias {
+            let resolved = try? URL(
+                resolvingAliasFileAt: normalized,
+                options: [.withoutUI, .withoutMounting]
+            )
+            linkTargetIsDirectory = resolved.map { Self.isDirectoryURL($0) } ?? false
+        }
+        let isDirectory = ((values.isDirectory ?? false) || linkTargetIsDirectory) && !isPackage
+        // 链接自身的字节数没有展示价值：目录与链接的大小列都显示「--」（访达同款）
+        let rawSize = isDirectory ? nil : (isSymbolicLink || isAlias) ? nil : values.fileSize.map(Int64.init)
         let date = values.contentModificationDate
         let fileType: String
         if isDirectory {
             fileType = "文件夹"
+        } else if isSymbolicLink || isAlias {
+            fileType = "别名"
         } else if isPackage && normalized.pathExtension.lowercased() == "app" {
             fileType = "应用程序"
         } else {
@@ -191,8 +228,17 @@ extension FileItem {
             isHidden: values.isHidden ?? name.hasPrefix("."),
             formattedSize: rawSize.map(sizeFormatter.string(fromByteCount:)) ?? "--",
             formattedDate: date.map(dateFormatter.string(from:)) ?? "--",
-            fileType: fileType
+            fileType: fileType,
+            isSymbolicLink: isSymbolicLink,
+            isAlias: isAlias
         )
+    }
+
+    /// 目录判定：isDirectory 资源值 + 包目录（.app 等），与 values 构造口径一致
+    private static func isDirectoryURL(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        let isPackage = values?.isPackage ?? false
+        return (values?.isDirectory ?? false) && !isPackage
     }
 
     /// 由任意 URL 构造条目（拖放落点这类只拿到 URL 的场景）。

@@ -21,6 +21,8 @@ struct FileIconGridView: View, Equatable {
     let pane: PaneState
     /// 行内改名请求：由窗格发起，本视图负责落到具体那一格
     let renameRequest: PaneState.RenameRequest?
+    /// 键盘移动选中后的「滚动到可见」请求：变化时把新选中项滚进视野
+    let keyboardReveal: PaneState.KeyboardReveal?
 
     /// 列数按最小宽度自适应，列宽再均匀拉伸铺满整行（访达同款），
     /// 不会在两侧留下成片的居中留白。
@@ -29,43 +31,51 @@ struct FileIconGridView: View, Equatable {
 
     /// 选择由单元格独立观察；焦点状态不影响网格内容，因此不参与比较。
     /// 改名请求必须参与：它决定哪一格要切成输入框。
+    /// 键盘滚动请求必须参与：请求变化时本视图要重算并滚动到新选中项。
     nonisolated static func == (lhs: FileIconGridView, rhs: FileIconGridView) -> Bool {
         lhs.paneId == rhs.paneId &&
             lhs.fileGeneration == rhs.fileGeneration &&
-            lhs.renameRequest?.token == rhs.renameRequest?.token
+            lhs.renameRequest?.token == rhs.renameRequest?.token &&
+            lhs.keyboardReveal == rhs.keyboardReveal
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(files) { file in
-                    IconCell(
-                        file: file,
-                        fileGeneration: fileGeneration,
-                        activity: activity,
-                        selectionStore: selectionStore,
-                        onActivate: onActivate,
-                        onDoubleClick: onDoubleClick,
-                        quickAccess: quickAccess,
-                        staging: staging,
-                        preview: preview,
-                        pane: pane,
-                        renameRequest: renameRequest
-                    )
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(files) { file in
+                        IconCell(
+                            file: file,
+                            fileGeneration: fileGeneration,
+                            activity: activity,
+                            selectionStore: selectionStore,
+                            onActivate: onActivate,
+                            onDoubleClick: onDoubleClick,
+                            quickAccess: quickAccess,
+                            staging: staging,
+                            preview: preview,
+                            pane: pane,
+                            renameRequest: renameRequest
+                        )
+                    }
                 }
+                .padding(12)
+                // 把背后的 NSScrollView 调成浮动滚动条（说明见 OverlayScrollerFixer）
+                .background(OverlayScrollerFixer())
             }
-            .padding(12)
-            // 把背后的 NSScrollView 调成浮动滚动条（说明见 OverlayScrollerFixer）
-            .background(OverlayScrollerFixer())
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onActivate()
-            selectionStore.clear()
-        }
-        // 网格空白区域：给针对当前目录的操作（单元格上的菜单优先）
-        .contextMenu {
-            DirectoryContextMenu(pane: pane, directory: directory)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onActivate()
+                selectionStore.clear()
+            }
+            // 网格空白区域：给针对当前目录的操作（单元格上的菜单优先）
+            .contextMenu {
+                DirectoryContextMenu(pane: pane, directory: directory)
+            }
+            .onChange(of: keyboardReveal) { _, reveal in
+                guard let reveal else { return }
+                proxy.scrollTo(reveal.url, anchor: .center)
+            }
         }
     }
 }

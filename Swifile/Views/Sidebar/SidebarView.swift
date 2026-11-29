@@ -16,6 +16,8 @@ struct SidebarView: View {
 
     /// 清空快速访问前的确认框
     @State private var showsClearConfirmation = false
+    /// 推出失败的提示文案；非 nil 时弹告警框
+    @State private var ejectErrorAlert: String?
 
     /// 当前挂载的可浏览卷（内置硬盘 + 外接盘）；挂载/卸载时自动刷新
     @State private var volumes: [VolumeEntry] = []
@@ -33,7 +35,8 @@ struct SidebarView: View {
                     Text("收藏")
                 }
 
-                // 硬盘区：根卷 + 外接盘，插入/拔出自动增删
+                // 硬盘区：根卷 + 外接盘，插入/拔出自动增删。
+                // 右键只有「推出」，且只挂给可推出的卷：内置盘/启动卷没有有意义的右键动作。
                 Section {
                     ForEach(volumes) { volume in
                         sidebarRow(
@@ -42,6 +45,15 @@ struct SidebarView: View {
                             title: volume.name
                         )
                         .tag(volume.url)
+                        .contextMenu {
+                            if volume.isEjectable {
+                                Button("推出") {
+                                    if let error = FileActions.ejectVolume(at: volume.url) {
+                                        ejectErrorAlert = error.localizedDescription
+                                    }
+                                }
+                            }
+                        }
                     }
                 } header: {
                     Text("硬盘")
@@ -87,6 +99,18 @@ struct SidebarView: View {
         } message: {
             Text("将移除所有快速访问引用，不影响实际文件。")
         }
+        // 推出失败（文件被占用、目标不存在等）：系统告警，卷保留
+        .alert(
+            "无法推出磁盘",
+            isPresented: Binding(
+                get: { ejectErrorAlert != nil },
+                set: { if !$0 { ejectErrorAlert = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(ejectErrorAlert ?? "")
+        }
     }
 
     // MARK: - 侧边栏项（收藏）
@@ -112,7 +136,12 @@ struct SidebarView: View {
     /// 排除 /System/Volumes 下的系统辅助挂载（Data 等影子卷）。
     private func reloadVolumes() {
         guard let urls = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: [.volumeNameKey, .volumeIsBrowsableKey, .volumeIsInternalKey]
+            includingResourceValuesForKeys: [
+                .volumeNameKey,
+                .volumeIsBrowsableKey,
+                .volumeIsInternalKey,
+                .volumeIsEjectableKey
+            ]
         ) else {
             volumes = []
             return
@@ -120,13 +149,19 @@ struct SidebarView: View {
         var entries: [VolumeEntry] = []
         for url in urls {
             if url.path.hasPrefix("/System/Volumes/") { continue }
-            let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsBrowsableKey, .volumeIsInternalKey]
+            let keys: Set<URLResourceKey> = [
+                .volumeNameKey,
+                .volumeIsBrowsableKey,
+                .volumeIsInternalKey,
+                .volumeIsEjectableKey
+            ]
             let values = try? url.resourceValues(forKeys: keys)
             guard values?.volumeIsBrowsable == true else { continue }
             entries.append(VolumeEntry(
                 url: url,
                 name: values?.volumeName ?? url.lastPathComponent,
-                isInternal: values?.volumeIsInternal ?? false
+                isInternal: values?.volumeIsInternal ?? false,
+                isEjectable: values?.volumeIsEjectable ?? false
             ))
         }
         // 内置盘排前、其余按名称：顺序稳定，Macintosh HD 永远在最上（访达同款）
@@ -289,11 +324,12 @@ private struct QuickAccessFileIcon: View {
 
 // MARK: - 磁盘卷条目
 
-/// 「硬盘」分区的条目：挂载点 URL + 显示名 + 内置/外接（决定图标）
+/// 「硬盘」分区的条目：挂载点 URL + 显示名 + 内置/外接（决定图标）+ 可推出（决定右键菜单）
 struct VolumeEntry: Identifiable, Equatable {
     let url: URL
     let name: String
     let isInternal: Bool
+    let isEjectable: Bool
 
     var id: URL { url }
 }
