@@ -10,29 +10,26 @@ import SwiftUI
 /// 这里用本地事件监听，只在「第一响应者不是文本输入」时接管，
 /// 文本框里仍然走系统默认行为。
 struct FileEditHotkeys: NSViewRepresentable {
-    let paneFocus: PaneFocus
-    let preview: PreviewState
+    let appState: AppStateManager
 
     func makeNSView(context: Context) -> FileEditHotkeyView {
         let view = FileEditHotkeyView()
-        view.configure(paneFocus: paneFocus, preview: preview)
+        view.configure(appState: appState)
         return view
     }
 
     func updateNSView(_ nsView: FileEditHotkeyView, context: Context) {
-        nsView.configure(paneFocus: paneFocus, preview: preview)
+        nsView.configure(appState: appState)
     }
 }
 
 @MainActor
 final class FileEditHotkeyView: NSView {
-    private var paneFocus: PaneFocus?
-    private var preview: PreviewState?
+    private var appState: AppStateManager?
     private var keyMonitor: Any?
 
-    func configure(paneFocus: PaneFocus, preview: PreviewState) {
-        self.paneFocus = paneFocus
-        self.preview = preview
+    func configure(appState: AppStateManager) {
+        self.appState = appState
     }
 
     override func viewDidMoveToWindow() {
@@ -61,9 +58,11 @@ final class FileEditHotkeyView: NSView {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
-        guard let paneFocus,
+        guard let appState,
               event.window != nil,
               event.window?.attachedSheet == nil else { return event }
+        let paneFocus = appState.paneFocus
+        let preview = appState.preview
 
         // 文本编辑中的按键照常输入（搜索框、路径栏、行内改名框）
         if window?.firstResponder is NSTextView { return event }
@@ -75,7 +74,7 @@ final class FileEditHotkeyView: NSView {
             .intersection(.deviceIndependentFlagsMask)
             .subtracting([.function, .numericPad])
         let commandOnly = flags == .command
-        let previewOpen = preview?.item != nil
+        let previewOpen = preview.item != nil
         // 图标视图的方向键移动选中允许长按连发，其余键一律不响应自动重复
         let isIconArrowKey = flags.isEmpty
             && !previewOpen
@@ -169,9 +168,10 @@ final class FileEditHotkeyView: NSView {
             return nil
         }
 
-        // ⌘⇧. 显示/隐藏隐藏文件（keyCode 47 = "."，Shift 会把字符变成 ">"，不能按字符判）
+        // ⌘⇧. 显示/隐藏隐藏文件（keyCode 47 = "."，Shift 会把字符变成 ">"，不能按字符判）。
+        // 对齐访达：全局切换，所有窗格（含暂存窗格）一起变。
         if flags == [.command, .shift], event.keyCode == 47 {
-            pane.showHidden.toggle()
+            appState.toggleShowHidden()
             return nil
         }
 

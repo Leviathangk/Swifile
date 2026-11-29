@@ -124,6 +124,14 @@ final class AppStateManager {
         loadAllPanes()
     }
 
+    /// ⌘⇧. 显示/隐藏隐藏文件（对齐访达，全局生效）：
+    /// 以活动窗格当前值取反，同步到所有可见与暂存窗格，避免布局切换后各窗格口径不一致。
+    func toggleShowHidden() {
+        let target = !paneFocus.activePane.showHidden
+        for pane in panes where pane.showHidden != target { pane.showHidden = target }
+        for pane in parkedPanes where pane.showHidden != target { pane.showHidden = target }
+    }
+
     /// 加载当前布局中可见的窗格；重复目录请求由目录协调器自动合并。
     func loadAllPanes() {
         guard !PerfHarness.isEnabled else { return }
