@@ -11,6 +11,8 @@ struct SidebarView: View {
     let quickAccess: QuickAccessManager
     let favorites: SidebarFavoritesSettings
     let preview: PreviewState
+    /// 自动更新服务：侧栏标题条右端的下载按钮（发现新版时出现）
+    let update: UpdateService
     /// 文件搬运后刷新所有窗格（暂存区的复制/移动可能改变任意窗格看到的目录）
     let onRefreshPanes: () -> Void
 
@@ -111,6 +113,17 @@ struct SidebarView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(ejectErrorAlert ?? "")
+        }
+        // 侧栏标题条右端的下载按钮：发现新版本时出现。
+        // 用 AppKit 标题条挂件（标题条是拖拽区，SwiftUI 控件画上去收不到点击）；
+        // GeometryReader 只为在侧栏变化时触发重定位，真实右缘由挂件实测。
+        .background {
+            if case .available = update.checkStatus {
+                GeometryReader { geo in
+                    UpdateTitlebarAccessory(update: update, sidebarWidth: geo.size.width)
+                        .frame(width: 0, height: 0)
+                }
+            }
         }
     }
 

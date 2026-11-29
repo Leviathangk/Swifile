@@ -11,13 +11,15 @@ final class SettingsWindowPresenter {
     func show(
         appearance: AppearanceSettings,
         defaultApps: DefaultAppsSettings,
-        favorites: SidebarFavoritesSettings
+        favorites: SidebarFavoritesSettings,
+        update: UpdateService
     ) {
         let controller = self.controller
             ?? SettingsWindowController(
                 appearance: appearance,
                 defaultApps: defaultApps,
-                favorites: favorites
+                favorites: favorites,
+                update: update
             )
         self.controller = controller
         controller.show()
@@ -31,13 +33,15 @@ final class SettingsWindowController: NSWindowController {
     init(
         appearance: AppearanceSettings,
         defaultApps: DefaultAppsSettings,
-        favorites: SidebarFavoritesSettings
+        favorites: SidebarFavoritesSettings,
+        update: UpdateService
     ) {
         let hosting = NSHostingController(
             rootView: SettingsView(
                 appearance: appearance,
                 defaultApps: defaultApps,
-                favorites: favorites
+                favorites: favorites,
+                update: update
             )
         )
         hosting.sizingOptions = []

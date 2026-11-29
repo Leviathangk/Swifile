@@ -22,3 +22,6 @@ Package.resolved
 # 本地设计稿与内部工作文档（不上传）
 demo/
 docs/
+
+# 本地密钥，永不上传
+.env

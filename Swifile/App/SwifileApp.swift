@@ -11,6 +11,14 @@ struct SwifileApp: App {
     /// 设置窗口持有者：复用同一个窗口，重新打开时重新定位
     @State private var settingsPresenter = SettingsWindowPresenter()
 
+    init() {
+        // 换包 helper：命中 --swifile-finish-update 参数就完成换包并 exit（不进 UI）；
+        // 正常启动顺手清理上次换包的备份残留
+        if UpdateInstaller.handleFinishUpdateIfNeeded() { exit(0) }
+        // 更新检查：启动 5 秒后静默查一次，之后每 24 小时一次（开关关闭时轮空）
+        UpdateService.shared.startAutoChecking()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView(
@@ -19,7 +27,8 @@ struct SwifileApp: App {
                     settingsPresenter.show(
                         appearance: appearance,
                         defaultApps: defaultApps,
-                        favorites: appState.favorites
+                        favorites: appState.favorites,
+                        update: UpdateService.shared
                     )
                 }
             )
@@ -33,7 +42,8 @@ struct SwifileApp: App {
                     settingsPresenter.show(
                         appearance: appearance,
                         defaultApps: defaultApps,
-                        favorites: appState.favorites
+                        favorites: appState.favorites,
+                        update: UpdateService.shared
                     )
                 }
                 .keyboardShortcut(",", modifiers: .command)

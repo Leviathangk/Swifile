@@ -17,6 +17,7 @@ struct ContentView: View {
                 quickAccess: appState.quickAccess,
                 favorites: appState.favorites,
                 preview: appState.preview,
+                update: appState.update,
                 onRefreshPanes: { appState.panes.forEach { $0.refresh() } }
             )
             .navigationSplitViewColumnWidth(min: 110, ideal: 150, max: 280)
@@ -130,6 +131,15 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: appState.preview.item?.url)
+        // 更新弹窗：工具栏下载按钮点击弹出，展示更新内容与「开始更新」全链路
+        .sheet(isPresented: Binding(
+            get: { appState.update.isPopupShown },
+            set: { appState.update.isPopupShown = $0 }
+        )) {
+            if let info = appState.update.availableUpdate {
+                UpdateSheet(update: appState.update, info: info)
+            }
+        }
         .background(PreviewHotkeys(paneFocus: appState.paneFocus, preview: appState.preview))
         // 文件区快捷键：⌘C / ⌘X / ⌘V / ⌘D / ⌘⌫ / ⌘A / ⌘O / Return
         .background(FileEditHotkeys(appState: appState))
@@ -170,7 +180,7 @@ private struct ActivePaneSearchField: View {
                 paneFocus.activePane.activity.setKeyboardFocus(false)
             }
         )
-        .frame(width: 190)
+        .frame(width: 150)
     }
 }
 

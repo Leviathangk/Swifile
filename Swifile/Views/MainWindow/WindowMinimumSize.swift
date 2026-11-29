@@ -37,6 +37,9 @@ final class WindowMinimumSizeView: NSView {
         heightConstraint = nil
 
         guard let window else { return }
+        // contentMinSize 是 AppKit 层的硬限制：窗口本身缩不下去，
+        // 工具栏项就不会被系统折叠进溢出菜单（探针实测 ≥1000 全部可见）
+        window.contentMinSize = minimumSize
         // SwiftUI 挂载内容时，外层窗口承载视图仍在装配，等本轮完成后再加约束。
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, self.window === window,

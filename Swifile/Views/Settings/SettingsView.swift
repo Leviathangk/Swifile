@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Bindable var appearance: AppearanceSettings
     let defaultApps: DefaultAppsSettings
     let favorites: SidebarFavoritesSettings
+    let update: UpdateService
 
     /// 设置分类；左栏行的图标与标题也在这里维护
     enum Pane: String, CaseIterable, Identifiable {
@@ -16,6 +17,7 @@ struct SettingsView: View {
         case defaultApps
         case favorites
         case permissions
+        case softwareUpdate
         case about
 
         var id: String { rawValue }
@@ -26,6 +28,7 @@ struct SettingsView: View {
             case .defaultApps: return "默认应用"
             case .favorites: return "收藏"
             case .permissions: return "权限"
+            case .softwareUpdate: return "软件更新"
             case .about: return "关于"
             }
         }
@@ -36,6 +39,7 @@ struct SettingsView: View {
             case .defaultApps: return "app.badge"
             case .favorites: return "star"
             case .permissions: return "lock.shield"
+            case .softwareUpdate: return "arrow.down.circle"
             case .about: return "info.circle"
             }
         }
@@ -74,6 +78,8 @@ struct SettingsView: View {
                     FavoritesPane(favorites: favorites)
                 case .permissions:
                     PermissionsPane()
+                case .softwareUpdate:
+                    SoftwareUpdatePane(update: update)
                 case .about:
                     AboutPane()
                 }

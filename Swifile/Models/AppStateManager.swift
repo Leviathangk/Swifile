@@ -88,6 +88,8 @@ final class AppStateManager {
     let preview = PreviewState()
     let quickAccess = QuickAccessManager()
     let favorites = SidebarFavoritesSettings()
+    /// 自动更新服务（全局单例，工具栏按钮 / 设置页 / 弹窗共用一份状态）
+    let update = UpdateService.shared
 
     @ObservationIgnored private var parkedPanes: [PaneState] = []
     /// 当前这次容量读取；切换目录时取消上一次，避免旧卷的结果覆盖新卷
