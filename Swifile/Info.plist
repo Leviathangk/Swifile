@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.1</string>
+	<string>1.3.2</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Swifile 需要访问桌面文件夹，以便浏览和整理其中的文件。</string>
 	<key>NSDocumentsFolderUsageDescription</key>
@@ -26,11 +26,11 @@
 	<string>Swifile 需要访问下载文件夹，以便浏览和整理其中的文件。</string>
 	<key>NSMediaLibraryUsageDescription</key>
 	<string>Swifile 需要访问音乐、影片与媒体资料库，以便浏览和整理其中的文件。</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Swifile 需要访问网络磁盘，以便浏览其中的文件。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Swifile 需要访问图片资料库，以便浏览和整理其中的文件。</string>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>Swifile 需要访问外置磁盘，以便浏览其中的文件。</string>
-	<key>NSNetworkVolumesUsageDescription</key>
-	<string>Swifile 需要访问网络磁盘，以便浏览其中的文件。</string>
 </dict>
 </plist>
