@@ -69,7 +69,11 @@ final class FileEditHotkeyView: NSView {
         if window?.firstResponder is NSTextView { return event }
 
         let pane = paneFocus.activePane
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // 方向键自带 .function + .numericPad（插桩实测 flags=10485760），
+        // 不剥掉的话「无修饰键」判断永远不成立，方向键会被响应链（侧栏 List）抢走
+        let flags = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.function, .numericPad])
         let commandOnly = flags == .command
         let previewOpen = preview?.item != nil
         // 图标视图的方向键移动选中允许长按连发，其余键一律不响应自动重复
