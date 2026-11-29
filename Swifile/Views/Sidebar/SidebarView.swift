@@ -28,7 +28,7 @@ struct SidebarView: View {
             List(selection: Bindable(sidebar).selectedItem) {
                 Section {
                     ForEach(favorites.selectedLocations) { item in
-                        sidebarRow(icon: item.icon, color: item.iconColor, title: item.title)
+                        fixedRow(icon: item.icon, color: item.iconColor, title: item.title, url: item.url)
                             .tag(item.url)
                     }
                 } header: {
@@ -39,10 +39,11 @@ struct SidebarView: View {
                 // 右键只有「推出」，且只挂给可推出的卷：内置盘/启动卷没有有意义的右键动作。
                 Section {
                     ForEach(volumes) { volume in
-                        sidebarRow(
+                        fixedRow(
                             icon: volume.isInternal ? "internaldrive" : "externaldrive",
                             color: Color.secondary,
-                            title: volume.name
+                            title: volume.name,
+                            url: volume.url
                         )
                         .tag(volume.url)
                         .contextMenu {
@@ -113,23 +114,40 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - 侧边栏项（收藏）
+    // MARK: - 侧边栏项（收藏 / 硬盘）
 
-    /// 固定项行：选中高亮与背景由 List 绘制，这里只放图标与标题（tag 由调用方按 URL 加）
-    private func sidebarRow(icon: String, color: Color, title: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundStyle(color)
-                .frame(width: 20, height: 20)
+    /// 收藏与硬盘行：点击统一由 Button 承接。不把 SwiftUI 手势挂在行上——
+    /// 实测手势会和 List 的行选中抢点击，手势覆盖到哪里哪里的 selection 就失效。
+    /// Button 每次点击必触发（快速访问条目同款模式），选中高亮仍由 List 绘制。
+    ///
+    /// 重复点已选中的条目：selection 不变、onChange 不会再发，这里直接重新导航
+    /// 回该目录顶层（访达同款）；navigate 内部有同目录守卫，与 onChange 双触发
+    /// 也不会重复进历史。
+    private func fixedRow(icon: String, color: Color, title: String, url: URL) -> some View {
+        Button {
+            if sidebar.selectedItem == url {
+                paneFocus.activePane.navigate(to: url)
+            } else {
+                sidebar.selectedItem = url
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 14))
+                    .foregroundStyle(color)
+                    .frame(width: 20, height: 20)
 
-            Text(title)
-                .font(.system(size: 12.5))
-                .lineLimit(1)
-                // 显式保持清晰色：窗口失焦时 List 会把选中行的文字降级为灰，
-                // 只有背景该变灰（与 Finder 的失焦表现一致）
-                .foregroundStyle(.primary)
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .lineLimit(1)
+                    // 显式保持清晰色：窗口失焦时 List 会把选中行的文字降级为灰，
+                    // 只有背景该变灰（与 Finder 的失焦表现一致）
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     /// 重新枚举当前挂载的可浏览卷：根卷（Macintosh HD）+ 外接盘。
