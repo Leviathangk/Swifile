@@ -125,7 +125,8 @@ final class FileEditHotkeyView: NSView {
                 pane.selectionStore.set(Set(all))
                 return nil
             case "o":
-                guard let first = selected.first else { return event }
+                // 无选中时也吞掉：访达 ⌘O 无选中就是无动作，放行会被侧栏接走
+                guard let first = selected.first else { return nil }
                 FileActions.open([first]) { pane.navigate(to: $0.url) }
                 return nil
             case "[": // 后退（访达同款）
@@ -148,9 +149,10 @@ final class FileEditHotkeyView: NSView {
                 pane.goUp()
                 return nil
             }
-            if event.keyCode == 125 { // ⌘↓ 打开选中（访达同款）
-                guard let first = selected.first else { return event }
-                FileActions.open([first]) { pane.navigate(to: $0.url) }
+            if event.keyCode == 125 { // ⌘↓ 打开选中（访达同款）；无选中时也吞掉，防止漏给侧栏变成导航
+                if let first = selected.first {
+                    FileActions.open([first]) { pane.navigate(to: $0.url) }
+                }
                 return nil
             }
 
