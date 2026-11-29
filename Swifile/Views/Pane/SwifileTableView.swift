@@ -231,6 +231,11 @@ final class SwifileTableView: NSTableView {
         if clickedRow < 0 {
             onEmptyAreaClick?()
             deselectAll(nil)
+            // 空白区域按下开始框选：拖动时按矩形覆盖的行实时更新选中（访达同款）。
+            // 不交给 super：默认实现不会再跟踪空白区的拖动。
+            marqueeOrigin = localPoint
+            marqueeRect = .zero
+            needsDisplay = true
         } else {
             // 先完成选中，再切换窗格焦点。焦点切换会带动一轮窗口重绘，
             // 排在选中之前会让点击那一行的反馈慢半拍。
@@ -257,6 +262,65 @@ final class SwifileTableView: NSTableView {
             }
             super.mouseDown(with: event)
         }
+    }
+
+    // MARK: 空白区域框选
+
+    /// 框选起点（nil = 未在框选）；rect 是当前框选矩形（表格坐标）
+    private var marqueeOrigin: NSPoint?
+    private var marqueeRect: NSRect = .zero
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let origin = marqueeOrigin else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        marqueeRect = NSRect(
+            x: min(origin.x, point.x),
+            y: min(origin.y, point.y),
+            width: abs(origin.x - point.x),
+            height: abs(origin.y - point.y)
+        )
+        applyMarqueeSelection()
+        // 拖到可见区外时自动滚动，和系统列表行为一致
+        autoscroll(with: event)
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard marqueeOrigin != nil else {
+            super.mouseUp(with: event)
+            return
+        }
+        marqueeOrigin = nil
+        marqueeRect = .zero
+        needsDisplay = true
+    }
+
+    /// 框选矩形覆盖到的行整体选中（列表视图按行判定，不按像素）
+    private func applyMarqueeSelection() {
+        guard marqueeRect.width >= 1 || marqueeRect.height >= 1 else { return }
+        let range = rows(in: marqueeRect)
+        guard range.length > 0 else {
+            if !selectedRowIndexes.isEmpty { deselectAll(nil) }
+            return
+        }
+        let indexes = IndexSet(integersIn: range.location..<(range.location + range.length))
+        if indexes != selectedRowIndexes {
+            selectRowIndexes(indexes, byExtendingSelection: false)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard marqueeOrigin != nil, marqueeRect.width > 0 || marqueeRect.height > 0 else { return }
+        let path = NSBezierPath(rect: marqueeRect)
+        NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+        path.fill()
+        NSColor.controlAccentColor.setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     /// 改名框跟随布局：行位置随列宽与滚动变化，由外部在 layout/滚动时回调

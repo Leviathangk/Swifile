@@ -29,6 +29,12 @@ struct FileIconGridView: View, Equatable {
     /// 下限 96pt：双窗格常见宽度（~450pt）扣除留白后恰好稳定排出 4 列，与访达小图标档密度一致。
     private let columns = [GridItem(.adaptive(minimum: 96), spacing: 12)]
 
+    /// 框选用的坐标空间名：单元格 frame 与拖拽点都换算到这一空间
+    private static let gridSpace = "swifile.iconGrid"
+
+    /// 当前可见单元格的 frame（框选命中判定用，随滚动/布局更新）
+    @State private var itemFrames: [URL: CGRect] = [:]
+
     /// 选择由单元格独立观察；焦点状态不影响网格内容，因此不参与比较。
     /// 改名请求必须参与：它决定哪一格要切成输入框。
     /// 键盘滚动请求必须参与：请求变化时本视图要重算并滚动到新选中项。
@@ -41,42 +47,76 @@ struct FileIconGridView: View, Equatable {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(files) { file in
-                        IconCell(
-                            file: file,
-                            fileGeneration: fileGeneration,
-                            activity: activity,
-                            selectionStore: selectionStore,
-                            onActivate: onActivate,
-                            onDoubleClick: onDoubleClick,
-                            quickAccess: quickAccess,
-                            staging: staging,
-                            preview: preview,
-                            pane: pane,
-                            renameRequest: renameRequest
-                        )
+            ZStack(alignment: .topLeading) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(files) { file in
+                            IconCell(
+                                file: file,
+                                fileGeneration: fileGeneration,
+                                activity: activity,
+                                selectionStore: selectionStore,
+                                onActivate: onActivate,
+                                onDoubleClick: onDoubleClick,
+                                quickAccess: quickAccess,
+                                staging: staging,
+                                preview: preview,
+                                pane: pane,
+                                renameRequest: renameRequest
+                            )
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: IconFramePreferenceKey.self,
+                                        value: [file.url: geo.frame(in: .global)]
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    .padding(12)
+                    // 把背后的 NSScrollView 调成浮动滚动条（说明见 OverlayScrollerFixer）
+                    .background(OverlayScrollerFixer())
+                    .onPreferenceChange(IconFramePreferenceKey.self) { frames in
+                        itemFrames = frames
                     }
                 }
-                .padding(12)
-                // 把背后的 NSScrollView 调成浮动滚动条（说明见 OverlayScrollerFixer）
-                .background(OverlayScrollerFixer())
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onActivate()
+                    selectionStore.clear()
+                }
+                // 网格空白区域：给针对当前目录的操作（单元格上的菜单优先）
+                .contextMenu {
+                    DirectoryContextMenu(pane: pane, directory: directory)
+                }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onActivate()
-                selectionStore.clear()
-            }
-            // 网格空白区域：给针对当前目录的操作（单元格上的菜单优先）
-            .contextMenu {
-                DirectoryContextMenu(pane: pane, directory: directory)
-            }
+            .coordinateSpace(name: Self.gridSpace)
+            // 空白区域框选：AppKit 事件层实现（不干扰单元格的点选与拖拽）
+            .overlay(
+                MarqueeOverlay(
+                    itemFrames: itemFrames,
+                    onBegin: { onActivate() },
+                    onSelect: { selectionStore.set($0) },
+                    onEnd: {}
+                )
+            )
             .onChange(of: keyboardReveal) { _, reveal in
                 guard let reveal else { return }
                 proxy.scrollTo(reveal.url, anchor: .center)
             }
         }
+    }
+}
+
+// MARK: - 框选命中用的单元格 frame 收集
+
+/// 每个单元格把自己的 frame 上报到网格坐标空间，父视图汇总后供框选命中判定
+private struct IconFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [URL: CGRect] = [:]
+
+    static func reduce(value: inout [URL: CGRect], nextValue: () -> [URL: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
