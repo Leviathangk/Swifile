@@ -395,3 +395,9 @@ private let directoryMonitorCallback: FSEventStreamCallback = {
         eventFlags: eventFlags
     )
 }
+
+
+extension Notification.Name {
+    /// 外部文件变化广播：userInfo 带 paneId 与原始路径集合，供分栏按列精确刷新
+    static let swifileExternalPathsChanged = Notification.Name("swifile.externalPathsChanged")
+}

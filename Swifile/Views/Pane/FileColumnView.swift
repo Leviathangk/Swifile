@@ -14,8 +14,9 @@ struct FileColumnView: View {
     @State private var columnDirs: [URL] = []
     /// 分栏视图右侧预览列的目标文件；选中目录时清空（预览列随之收起）
     @State private var columnPreviewFile: FileItem?
-    /// 刷新令牌：窗格 refresh（右键新建/删除等）后各列重读自己的快照缓存
-    @State private var refreshToken: UInt64 = 0
+    /// 每列各自的刷新令牌：只重读受影响的列（窗格 refresh 时全部递增，
+    /// 外部文件变化时只递增该列自己的目录）
+    @State private var refreshTokens: [URL: UInt64] = [:]
     /// 新增列/预览列时要求滚动到最右端
     @State private var scrollToken: Int = 0
 
@@ -39,23 +40,21 @@ struct FileColumnView: View {
                             staging: staging,
                             preview: preview,
                             pane: pane,
-                            refreshToken: refreshToken,
+                            refreshToken: refreshTokens[dir] ?? 0,
                             renameRequest: pane.renameRequest,
-                            onSelectDirectory: { url in
-                                // 锚点用目录本身而不是下标：body 被 equatable 跳过后
-                                // 闭包会跨帧复用，下标会失效
-                                columnPreviewFile = nil
-                                // 与列表/图标视图对齐：点目录也记入窗格选中集合。
-                                // 否则框选多选后回头点目录，旧的多选高亮会一直挂着。
-                                pane.selectionStore.replace(with: url)
-                                handleSelect(url: url, from: dir)
-                            },
-                            onSelectFile: { file in
+                            onSelectionChange: { items in
+                                // 本列选中变化统一从这里分发：点选、键盘、框选同一条路
                                 onActivate()
-                                pane.selectionStore.replace(with: file.url)
-                                columnPreviewFile = file
-                                // 访达同款：选中文件后截掉本列右侧的旧目录列，只留预览列
-                                truncateColumns(after: dir)
+                                pane.selectionStore.set(Set(items.map(\.url)))
+                                if items.count == 1, items[0].isDirectory {
+                                    // 选中目录：右侧接上新列
+                                    columnPreviewFile = nil
+                                    handleSelect(url: items[0].url, from: dir)
+                                } else {
+                                    // 选中文件 / 多选 / 清空：右侧旧列截掉，只留预览列
+                                    columnPreviewFile = items.count == 1 ? items[0] : nil
+                                    truncateColumns(after: dir)
+                                }
                             },
                             onDoubleClickFile: { file in
                                 if file.isDirectory {
@@ -101,8 +100,28 @@ struct FileColumnView: View {
             Task {
                 for dir in columnDirs {
                     await FileSystemHelper.invalidateCache(for: dir)
+                    refreshTokens[dir, default: 0] &+= 1
                 }
-                refreshToken &+= 1
+            }
+        }
+        // 外部文件变化：只刷新「自己的目录就是变化点或其父目录」的列。
+        // FSEvents 是递归的，~/Library 下系统日志持续变化；以前任何深层变化
+        // 都会让整个分栏全量重读，实测每 400ms 一次，分栏因此一直发卡。
+        .onReceive(NotificationCenter.default.publisher(for: .swifileExternalPathsChanged)) { note in
+            guard let info = note.userInfo,
+                  let paneId = info["paneId"] as? UUID, paneId == pane.id,
+                  let paths = info["paths"] as? Set<String> else { return }
+            let keys = paths.map { DirectoryMonitor.canonicalPath(URL(fileURLWithPath: $0)) }
+            let affected = columnDirs.filter { dir in
+                let dirKey = DirectoryMonitor.canonicalPath(dir)
+                return keys.contains { $0 == dirKey || PaneState.parentPath($0) == dirKey }
+            }
+            guard !affected.isEmpty else { return }
+            Task {
+                for dir in affected {
+                    await FileSystemHelper.invalidateCache(for: dir)
+                    refreshTokens[dir, default: 0] &+= 1
+                }
             }
         }
     }
@@ -142,6 +161,7 @@ struct FileColumnView: View {
     }
 }
 
+
 // MARK: - 单列面板
 
 /// 单列的加载标识：只要影响列表内容的设置变了就重新读取
@@ -154,6 +174,9 @@ private struct ColumnLoadKey: Equatable {
     let refreshToken: UInt64
 }
 
+/// 分栏里的一列：数据加载 + 一张与列表视图同款的 NSTableView（单列、无表头）。
+/// 用同一个表格组件而不是 SwiftUI List：选中色、⌘/⇧ 多选、框选、双击、右键、拖出
+/// 全部与列表视图走同一份代码，不再出现 List 未聚焦灰底、⌘ 多选不生效这类差异。
 private struct ColumnPanel: View, Equatable {
     let directory: URL
     let showHidden: Bool
@@ -170,24 +193,26 @@ private struct ColumnPanel: View, Equatable {
     let refreshToken: UInt64
     /// 窗格级改名请求：落到本列的具体行
     let renameRequest: PaneState.RenameRequest?
-    let onSelectDirectory: (URL) -> Void
-    let onSelectFile: (FileItem) -> Void
+    /// 本列选中变化（按显示顺序，点选/键盘/框选统一走这里）
+    let onSelectionChange: ([FileItem]) -> Void
     let onDoubleClickFile: (FileItem) -> Void
     let onActivate: () -> Void
 
-    /// 每列的选中是这一列自己的状态：用外部手搓的 Binding 时，List 的读取不算依赖，
-    /// 跨列的选中更新会丢失，表现为点第 2、3 列没反应。
-    @State private var selectedURL: URL?
     @State private var files: [FileItem] = []
-    @State private var isLoading = false
+    /// 加载取消令牌（加载开始时就递增）
     @State private var loadToken: UInt64 = 0
-    /// 各行 frame（SwiftUI .global 坐标）：空白区框选的命中判定用，随滚动/布局更新
-    @State private var itemFrames: [URL: CGRect] = [:]
+    /// 数据版本：只在 files 真正变化时递增，作为表格的内容代号。
+    /// 不能用 loadToken 代替：它在加载前就变了，文件到达那一帧的表格更新会被
+    /// 「generation 没变」的相等判断跳过，表现为列里一直空白。
+    @State private var dataVersion: UInt64 = 0
+    /// 上一次读取是否失败：授权恢复后回到前台要自动重试（面板有同样兜底，列面板也要有）
+    @State private var lastLoadFailed = false
+    /// 每列自己的选中集合：父列的高亮不会被下一列的操作清掉（访达同款）
+    @State private var selectionStore = SelectionStore()
 
     /// 只有影响本列内容的设置变了才重算这一列。
-    /// 点任意一列的目录都会让父视图重跑 body，没有这道守卫时每一列都要重建一次 List、
+    /// 点任意一列的目录都会让父视图重跑 body，没有这道守卫时每一列都要重建一次表格、
     /// 各做一遍按条目数的行身份比对，跨列点击就是这么卡起来的。
-    /// 闭包、activity、各类 manager 都是稳定引用，不参与比较（与图标视图同一套做法）。
     /// refreshToken 必须参与比较：它是窗格刷新后的重载令牌，被 == 跳过的话
     /// 右键新建/删除后列内容永远不更新（NSLog 探针实测：令牌变了、task(id:) 不重启）。
     static func == (lhs: ColumnPanel, rhs: ColumnPanel) -> Bool {
@@ -202,72 +227,40 @@ private struct ColumnPanel: View, Equatable {
     }
 
     var body: some View {
-        // 试验：改用官方 List，斑马纹与圆角选中由系统提供
-        List(selection: $selectedURL) {
-            ForEach(files) { file in
-                ColumnRow(
-                    file: file,
-                    refreshToken: refreshToken,
-                    activity: activity,
-                    isRenaming: renameRequest?.url == file.url,
-                    renameName: renameRequest?.initialName ?? file.name,
-                    pane: pane,
-                    selectionStore: pane.selectionStore,
-                    isListSelected: selectedURL == file.url,
-                    // 按下即选中：List 的选中由系统在 mouseUp 才提交，等它就慢半拍。
-                    // 在行内手势按下那一刻直接选中并分发（目标状态幂等，mouseUp 时系统路径再来一次无害）。
-                    onSelect: { select(file) },
-                    onDoubleClick: { onDoubleClickFile(file) }
-                )
-                .tag(file.url)
-                // 行 frame 上报：空白区框选的命中判定用
-                .background(ColumnRowFrameReporter(url: file.url))
-                // 拖到侧边栏快速访问用。这里用 onDrag 而不是 draggable：
-                // draggable 会插入拖拽判定，拖慢每次点击，onDrag 走的是原生拖拽路径。
-                .onDrag { NSItemProvider(object: file.url as NSURL) }
-                .contextMenu {
-                    FileContextMenu(
-                        pane: pane,
-                        files: [file],
-                        staging: staging,
-                        preview: preview,
-                        quickAccess: quickAccess
-                    )
-                }
+        FileTableView(
+            mode: .column,
+            files: files,
+            fileGeneration: dataVersion,
+            activity: activity,
+            selectionStore: selectionStore,
+            onDoubleClick: onDoubleClickFile,
+            paneId: pane.id,
+            onActivate: onActivate,
+            quickAccess: quickAccess,
+            staging: staging,
+            preview: preview,
+            onRefresh: { pane.refresh() },
+            directory: directory,
+            pane: pane,
+            renameRequest: renameRequest,
+            sortField: sortField,
+            sortOrder: sortOrder,
+            // 分栏没有表头，排序不会从表格发起；真实排序由窗格的 sortField/sortOrder 决定
+            onSortChange: { _ in },
+            // 分栏没有原地展开，三角回调不会触发
+            isExpanded: { _ in false },
+            isExpanding: { _ in false },
+            onToggleExpand: { _ in },
+            onSelectionChanged: { items in
+                onSelectionChange(items)
             }
-        }
-        .listStyle(.inset)
-        .alternatingRowBackgrounds()
-        .environment(\.defaultMinListRowHeight, 24)
-        .contentShape(Rectangle())
-        .onTapGesture { onActivate() }
-        // 列的空白区域：给针对本列目录的操作（行上的菜单优先）
-        .contextMenu {
-            DirectoryContextMenu(pane: pane, directory: directory)
-        }
-        // 空白区域框选：AppKit 事件层实现（与图标视图同一套 MarqueeOverlay）。
-        // 每列一个覆盖层，命中判定只看本列的行 frame，框选天然不跨列。
-        .overlay(
-            MarqueeOverlay(
-                itemFrames: itemFrames,
-                onBegin: {
-                    onActivate()
-                    // 空白处按下先清掉单选（访达同款）；多选清空由 onSelect([]) 完成
-                    selectedURL = nil
-                },
-                onSelect: { urls in
-                    // 框选高亮与窗格选中共用 pane.selectionStore：拖动过程中实时更新，
-                    // 行背景单独订阅（见 ColumnMarqueeBackground），不重建整列
-                    pane.selectionStore.set(urls)
-                },
-                onEnd: {}
-            )
         )
-        .onPreferenceChange(ColumnRowFrameKey.self) { frames in
-            itemFrames = frames
-        }
-        .onChange(of: selectedURL) { _, newValue in
-            handleSelectionChange(newValue)
+        .equatable()
+        // 授权弹窗期间读取会失败；用户允许后回到前台自动重试一次，避免整列一直空着
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if lastLoadFailed {
+                Task { await loadFiles() }
+            }
         }
         .task(id: ColumnLoadKey(
             directory: directory,
@@ -279,41 +272,15 @@ private struct ColumnPanel: View, Equatable {
         )) { await loadFiles() }
     }
 
-    /// 行上按下即选中：目录接上新的一列，文件记入窗格选中。
-    /// 手势路径与 onChange 路径分发同一套动作，目标状态幂等，重复到达无害。
-    private func select(_ file: FileItem) {
-        selectedURL = file.url
-        onActivate()
-        if file.isDirectory {
-            onSelectDirectory(file.url)
-        } else {
-            onSelectFile(file)
-        }
-    }
-
-    /// List 的选中由系统驱动（键盘导航等），选中变化后再分发到展开新列或选中文件
-    private func handleSelectionChange(_ url: URL?) {
-        guard let url, let file = files.first(where: { $0.url == url }) else { return }
-        onActivate()
-        if file.isDirectory {
-            onSelectDirectory(url)
-        } else {
-            onSelectFile(file)
-        }
-    }
-
     @MainActor
     private func loadFiles() async {
         loadToken &+= 1
         let token = loadToken
-        isLoading = true
-        defer {
-            if token == loadToken { isLoading = false }
-        }
 
         let field = sortField
         let order = sortOrder
         let text = query
+        let t0 = Date()
         do {
             // 统一走 DirectoryCache / FileSystemHelper，后台完成全部 I/O 与预格式化
             let priority: DirectoryLoadPriority = activity.isActive ? .foreground : .background
@@ -324,6 +291,7 @@ private struct ColumnPanel: View, Equatable {
                 priority: priority
             )
             guard token == loadToken else { return }
+            let t1 = Date()
             // 过滤与排序与其他视图走同一条管线，避免列视图的顺序和搜索结果自成一套
             let processed = await Task.detached(priority: .userInitiated) {
                 FileContentPipeline.process(
@@ -335,226 +303,13 @@ private struct ColumnPanel: View, Equatable {
             }.value
             guard token == loadToken else { return }
             files = processed
+            dataVersion &+= 1
+            lastLoadFailed = false
         } catch {
             guard token == loadToken else { return }
             files = []
+            dataVersion &+= 1
+            lastLoadFailed = true
         }
-    }
-}
-
-// MARK: - 列行
-
-private struct ColumnRow: View {
-    let file: FileItem
-    let refreshToken: UInt64
-    let activity: PaneActivity
-    /// 本行是否处于行内改名
-    let isRenaming: Bool
-    /// 改名输入框的初始名字
-    let renameName: String
-    let pane: PaneState
-    /// 窗格选择集合：框选多选高亮从这里读（与图标视图同一套做法）
-    let selectionStore: SelectionStore
-    /// List 单选正落在这一行：本行高亮让位给 List 自带药丸，避免两层叠加
-    let isListSelected: Bool
-    /// 按下即选中（展开下一列或记入窗格选中）
-    let onSelect: () -> Void
-    /// 双击：进入目录或打开文件
-    let onDoubleClick: () -> Void
-
-    @State private var icon: NSImage?
-    /// 自判双击用：上次单击的时刻与落点
-    @State private var lastClickTime: TimeInterval = 0
-    @State private var lastClickPoint: CGPoint = .zero
-
-    private static let iconSize: CGFloat = 16
-
-    private struct IconReloadKey: Hashable {
-        let url: URL
-        let version: Date?
-        let fileSize: Int64?
-        let refreshToken: UInt64
-    }
-
-    private var reloadKey: IconReloadKey {
-        IconReloadKey(
-            url: file.url,
-            version: file.modificationDate,
-            fileSize: file.size,
-            refreshToken: refreshToken
-        )
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            iconView
-                .frame(width: Self.iconSize, height: Self.iconSize)
-
-            if isRenaming {
-                InlineRenameField(
-                    initialName: renameName,
-                    isDirectory: file.isDirectory,
-                    fontSize: 12,
-                    height: 18,
-                    onCommit: { name in
-                        // 先消费请求再改名：失败时行还留在原路径，不消费会一直停在编辑态
-                        if let token = pane.renameRequest?.token,
-                           pane.renameRequest?.url == file.url {
-                            pane.consumeRenameRequest(token: token)
-                        }
-                        PaneOperations.rename(file.url, to: name, in: pane)
-                    },
-                    onCancel: {
-                        if let token = pane.renameRequest?.token,
-                           pane.renameRequest?.url == file.url {
-                            pane.consumeRenameRequest(token: token)
-                        }
-                    }
-                )
-                .frame(height: 18)
-            } else {
-                Text(file.name)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer()
-
-            if file.isDirectory {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        // 框选多选高亮：只在本背景层订阅选择集合，选择变化不重算整行
-        .background(
-            ColumnMarqueeBackground(
-                activity: activity,
-                url: file.url,
-                selectionStore: selectionStore,
-                suppressed: isListSelected
-            )
-        )
-        // 按下即选中 + 松手时自判双击。改名期间不再响应，输入框里要能点选、拖选文字。
-        // 双击不再用 TapGesture(count: 2)：它与按下手势同时识别时，双击序列里的回调
-        // 会被扣到系统判定结束（约 350 ms）才发出，双击与快速连点明显迟滞。
-        // 自判的间隔用系统设置（NSEvent.doubleClickInterval）、落点要求接近，语义与系统一致。
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    guard !isRenaming else { return }
-                    // 零距离拖拽的第一次回调一定带 translation == .zero，拿它当按下瞬间的判据
-                    guard value.translation == .zero else { return }
-                    onSelect()
-                }
-                .onEnded { value in
-                    guard !isRenaming else { return }
-                    // 移动超过微小抖动的算拖拽，不参与点击判定
-                    guard abs(value.translation.width) < 4, abs(value.translation.height) < 4 else { return }
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let distance = hypot(
-                        value.startLocation.x - lastClickPoint.x,
-                        value.startLocation.y - lastClickPoint.y
-                    )
-                    if now - lastClickTime < NSEvent.doubleClickInterval, distance < 4 {
-                        lastClickTime = 0
-                        onDoubleClick()
-                    } else {
-                        lastClickTime = now
-                        lastClickPoint = value.startLocation
-                    }
-                }
-        )
-        .task(id: reloadKey) { await loadIconIfNeeded() }
-    }
-
-    @ViewBuilder
-    private var iconView: some View {
-        if let icon {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-        } else {
-            Image(nsImage: IconService.placeholder(isDirectory: file.isDirectory, size: Self.iconSize))
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-        }
-    }
-
-    /// 行出现或目录刷新时取图标：缓存键带修改时间，外部覆盖文件后会重新生成。
-    private func loadIconIfNeeded() async {
-        let path = file.url.path(percentEncoded: false)
-        if let cached = IconService.shared.cached(
-            path: path,
-            size: Self.iconSize,
-            version: file.modificationDate,
-            fileSize: file.size
-        ) {
-            icon = cached
-            return
-        }
-        let priority: IconService.RequestPriority = activity.isActive ? .foreground : .background
-        let loaded = await IconService.shared.icon(
-            for: path,
-            size: Self.iconSize,
-            version: file.modificationDate,
-            fileSize: file.size,
-            priority: priority
-        )
-        guard !Task.isCancelled else { return }
-        icon = loaded
-    }
-}
-
-// MARK: - 空白区框选的行 frame 采集
-
-/// 每行把自己的 frame 上报到列面板（SwiftUI .global 坐标），供框选命中判定
-private struct ColumnRowFrameKey: PreferenceKey {
-    static var defaultValue: [URL: CGRect] = [:]
-
-    static func reduce(value: inout [URL: CGRect], nextValue: () -> [URL: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-
-private struct ColumnRowFrameReporter: View {
-    let url: URL
-
-    var body: some View {
-        GeometryReader { geo in
-            Color.clear.preference(
-                key: ColumnRowFrameKey.self,
-                value: [url: geo.frame(in: .global)]
-            )
-        }
-    }
-}
-
-/// 框选多选高亮：与图标视图的 IconSelectionBackground 同一套做法——
-/// 只在本层订阅选择集合与窗格活动状态，选择/焦点变化仅重绘这一层。
-/// 视觉对齐 List 自带的选中药丸（内容框内缩、圆角 5）。
-private struct ColumnMarqueeBackground: View {
-    let activity: PaneActivity
-    let url: URL
-    let selectionStore: SelectionStore
-    /// List 单选正落在这一行：让位给 List 自带药丸，避免两层高亮叠加
-    let suppressed: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 5)
-            .fill(fill)
-    }
-
-    private var fill: Color {
-        guard !suppressed, selectionStore.contains(url) else { return .clear }
-        // 焦点不在内容区（例如点了搜索框）时降到弱化色，与列表/图标视图一致
-        return activity.isActive && activity.hasKeyboardFocus
-            ? Color.accentColor
-            : Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     }
 }

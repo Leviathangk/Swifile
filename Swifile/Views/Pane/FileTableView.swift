@@ -10,6 +10,14 @@ import Observation
 /// - 图标经 IconService 异步加载
 @MainActor
 struct FileTableView: NSViewRepresentable, Equatable {
+    /// 同一套表格的两种用法：完整列表（多列 + 表头）与分栏里的单列（只有名称，无表头）。
+    /// 分栏复用列表，是为了让选中色、⌘/⇧ 多选、框选、双击、右键、拖出天然一致。
+    enum Mode {
+        case list
+        case column
+    }
+
+    var mode: Mode = .list
     let files: [FileItem]
     let fileGeneration: UInt64
     let activity: PaneActivity
@@ -36,11 +44,14 @@ struct FileTableView: NSViewRepresentable, Equatable {
     let isExpanding: (URL) -> Bool
     /// 点击展开三角
     let onToggleExpand: (FileItem) -> Void
+    /// 选中变化回调（分栏用：展开右列 / 预览）。列表视图传 nil，选中由窗格统一观察
+    var onSelectionChanged: (([FileItem]) -> Void)? = nil
 
     /// 父级因工具栏、焦点等无关状态重算时，不触发其它窗格的 AppKit 桥接更新。
     /// 文件内容由 fileGeneration 表示；选择和活动状态各自由 Coordinator 直接观察。
     nonisolated static func == (lhs: FileTableView, rhs: FileTableView) -> Bool {
         lhs.paneId == rhs.paneId &&
+            lhs.mode == rhs.mode &&
             lhs.fileGeneration == rhs.fileGeneration &&
             lhs.renameRequest?.token == rhs.renameRequest?.token
     }
@@ -78,7 +89,7 @@ struct FileTableView: NSViewRepresentable, Equatable {
         // 访达列表的默认行高即 24pt
         tableView.rowHeight = 24
         tableView.intercellSpacing = NSSize(width: 0, height: 0)
-        tableView.headerView = FileTableHeaderView()
+        tableView.headerView = mode == .list ? FileTableHeaderView() : nil
         // 内容背景色：交替行背景（斑马纹）以它为基准绘制，透明背景会让斑马纹不可见
         tableView.backgroundColor = .controlBackgroundColor
         tableView.gridStyleMask = []
@@ -103,35 +114,38 @@ struct FileTableView: NSViewRepresentable, Equatable {
         nameCol.resizingMask = .userResizingMask
         tableView.addTableColumn(nameCol)
 
-        let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("date"))
-        dateCol.title = "修改日期"
-        dateCol.width = 140
-        dateCol.minWidth = 100
-        dateCol.isEditable = false
-        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: "date", ascending: true)
-        dateCol.resizingMask = .userResizingMask
-        dateCol.headerCell.alignment = .left
-        tableView.addTableColumn(dateCol)
+        // 分栏只有名称一列，其余列只在完整列表里出现
+        if mode == .list {
+            let dateCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("date"))
+            dateCol.title = "修改日期"
+            dateCol.width = 140
+            dateCol.minWidth = 100
+            dateCol.isEditable = false
+            dateCol.sortDescriptorPrototype = NSSortDescriptor(key: "date", ascending: true)
+            dateCol.resizingMask = .userResizingMask
+            dateCol.headerCell.alignment = .left
+            tableView.addTableColumn(dateCol)
 
-        let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
-        sizeCol.title = "大小"
-        sizeCol.width = 60
-        sizeCol.minWidth = 50
-        sizeCol.maxWidth = 80
-        sizeCol.isEditable = false
-        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: "size", ascending: true)
-        sizeCol.resizingMask = .userResizingMask
-        sizeCol.headerCell.alignment = .left
-        tableView.addTableColumn(sizeCol)
+            let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
+            sizeCol.title = "大小"
+            sizeCol.width = 60
+            sizeCol.minWidth = 50
+            sizeCol.maxWidth = 80
+            sizeCol.isEditable = false
+            sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: "size", ascending: true)
+            sizeCol.resizingMask = .userResizingMask
+            sizeCol.headerCell.alignment = .left
+            tableView.addTableColumn(sizeCol)
 
-        let typeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("type"))
-        typeCol.title = "类型"
-        typeCol.width = 80
-        typeCol.minWidth = 60
-        typeCol.isEditable = false
-        typeCol.sortDescriptorPrototype = NSSortDescriptor(key: "type", ascending: true)
-        typeCol.resizingMask = .userResizingMask
-        tableView.addTableColumn(typeCol)
+            let typeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("type"))
+            typeCol.title = "类型"
+            typeCol.width = 80
+            typeCol.minWidth = 60
+            typeCol.isEditable = false
+            typeCol.sortDescriptorPrototype = NSSortDescriptor(key: "type", ascending: true)
+            typeCol.resizingMask = .userResizingMask
+            tableView.addTableColumn(typeCol)
+        }
 
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
@@ -215,17 +229,20 @@ struct FileTableView: NSViewRepresentable, Equatable {
             coordinator.applySelectionToTable(selectionStore.urls, tableView: tableView)
         }
 
-        // 4) 排序指示：同步给表格，系统才会在表头绘制升降序箭头
-        let desiredKey = sortField.rawValue
-        let desiredAscending = sortOrder == .ascending
-        let currentDescriptor = tableView.sortDescriptors.first
-        if currentDescriptor?.key != desiredKey || currentDescriptor?.ascending != desiredAscending {
-            coordinator.isSyncingSort = true
-            tableView.sortDescriptors = [NSSortDescriptor(key: desiredKey, ascending: desiredAscending)]
-            tableView.highlightedTableColumn = tableView.tableColumns.first {
-                $0.identifier.rawValue == desiredKey
+        // 4) 排序指示：同步给表格，系统才会在表头绘制升降序箭头。
+        // 分栏没有表头，跳过这里（否则会触发没有意义的排序指示回写）
+        if mode == .list {
+            let desiredKey = sortField.rawValue
+            let desiredAscending = sortOrder == .ascending
+            let currentDescriptor = tableView.sortDescriptors.first
+            if currentDescriptor?.key != desiredKey || currentDescriptor?.ascending != desiredAscending {
+                coordinator.isSyncingSort = true
+                tableView.sortDescriptors = [NSSortDescriptor(key: desiredKey, ascending: desiredAscending)]
+                tableView.highlightedTableColumn = tableView.tableColumns.first {
+                    $0.identifier.rawValue == desiredKey
+                }
+                coordinator.isSyncingSort = false
             }
-            coordinator.isSyncingSort = false
         }
     }
 

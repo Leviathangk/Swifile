@@ -532,6 +532,18 @@ final class PaneState: Identifiable {
 
         guard hasLoadedOnce else { return }
         let currentKey = DirectoryMonitor.canonicalPath(currentDirectory)
+
+        // 分栏视图的子列不在 expandedPaths 里：把原始变化路径广播出去，
+        // 由分栏按「这一列自己的目录是否受影响」精确刷新对应列。
+        // 之前这里是「分栏下任何深层变化都全量重读所有列」，而 FSEvents 是递归的，
+        // 系统在 ~/Library 下持续写日志，导致分栏每 400ms 全量重读一次。
+        if !event.paths.isEmpty {
+            NotificationCenter.default.post(
+                name: .swifileExternalPathsChanged,
+                object: nil,
+                userInfo: ["paneId": id, "paths": event.paths]
+            )
+        }
         var reloadCurrent = event.mustScanSubDirs
         var expandedToReload: Set<String> = []
         var collapsedCacheToDrop: Set<String> = []
@@ -567,11 +579,6 @@ final class PaneState: Identifiable {
                         collapsedCacheToDrop.insert(cachedKey)
                     }
                 }
-            }
-            // 分栏视图的子列不在 expandedPaths 里；任何更深层变化都让顶层
-            // 重新提交一帧，FileColumnView 会据此失效并重读各列缓存。
-            if viewMode == .column, !event.paths.isEmpty {
-                reloadCurrent = true
             }
         }
 
@@ -725,7 +732,7 @@ final class PaneState: Identifiable {
         }
     }
 
-    private static func parentPath(_ path: String) -> String {
+    static func parentPath(_ path: String) -> String {
         DirectoryMonitor.canonicalPath(
             URL(fileURLWithPath: path).deletingLastPathComponent()
         )

@@ -7,6 +7,14 @@ import AppKit
 /// 名称列单元格：三角、图标、文件名作为一个整体按层级右移，展开的子项与访达一致地整体缩进。
 /// 三角由独立按钮承载：点击只展开/折叠，既不改动表格选中，也不用和双击手势抢响应。
 final class FileNameCell: NSTableCellView {
+    /// 两种用法共用同一套图标/名称布局：
+    /// - list：左侧展开三角（可点击），名称列用
+    /// - column：右侧箭头（纯装饰，不拦截点击），分栏列用
+    enum Style {
+        case list
+        case column
+    }
+
     /// 每一层的缩进宽度
     private static let indentPerLevel: CGFloat = 14
     /// 三角占位宽度；同层级的文件与目录因此对齐到同一条竖线
@@ -16,9 +24,18 @@ final class FileNameCell: NSTableCellView {
     private static let iconSlot: CGFloat = 20
 
     private let disclosure = NSButton()
+    /// 分栏样式右侧的箭头：纯装饰，NSImageView 不参与点击，点它等于点整行
+    private let chevron = NSImageView()
     private var onToggle: (() -> Void)?
     /// 三角左边缘约束，按层级调整
     private var disclosureLeading: NSLayoutConstraint?
+    /// 两种样式的互斥约束：列表用「图标跟在三角后面」，分栏用「图标贴左」
+    private var iconAfterDisclosure: NSLayoutConstraint?
+    private var iconAtLeading: NSLayoutConstraint?
+    private var labelTrailingPlain: NSLayoutConstraint?
+    private var labelTrailingBeforeChevron: NSLayoutConstraint?
+
+    private(set) var style: Style = .list
 
     // 图标加载状态（随单元格复用一并重置）
     var currentPath: String = ""
@@ -63,22 +80,46 @@ final class FileNameCell: NSTableCellView {
         addSubview(label)
         textField = label
 
+        chevron.image = NSImage(
+            systemSymbolName: "chevron.right",
+            accessibilityDescription: nil
+        )
+        chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        chevron.isHidden = true
+        addSubview(chevron)
+
         let leading = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2)
         disclosureLeading = leading
+        let iconAfter = icon.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor)
+        iconAfterDisclosure = iconAfter
+        let iconLead = icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        iconAtLeading = iconLead
+        let labelPlain = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+        labelTrailingPlain = labelPlain
+        let labelBeforeChevron = label.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6)
+        labelTrailingBeforeChevron = labelBeforeChevron
+
         NSLayoutConstraint.activate([
             leading,
             disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
             disclosure.widthAnchor.constraint(equalToConstant: Self.disclosureSlot),
             disclosure.heightAnchor.constraint(equalToConstant: Self.disclosureSlot),
 
-            icon.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor),
+            iconAfter,
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: Self.iconSize),
             icon.heightAnchor.constraint(equalToConstant: Self.iconSize),
 
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.iconSlot - Self.iconSize),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+            labelPlain,
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chevron.widthAnchor.constraint(equalToConstant: 9),
+            chevron.heightAnchor.constraint(equalToConstant: 12)
         ])
     }
 
@@ -93,7 +134,21 @@ final class FileNameCell: NSTableCellView {
         super.prepareForReuse()
     }
 
+    /// 切换样式：单元格复用时同一份实例可能在列表/分栏间流转（当前各自独立的表格，
+    /// 仍保留这个能力），约束互斥切换，不重建视图
+    func applyStyle(_ style: Style) {
+        guard self.style != style else { return }
+        self.style = style
+        let column = style == .column
+        iconAfterDisclosure?.isActive = !column
+        iconAtLeading?.isActive = column
+        labelTrailingPlain?.isActive = !column
+        labelTrailingBeforeChevron?.isActive = column
+        needsLayout = true
+    }
+
     func configure(
+        style: Style,
         name: String,
         depth: Int,
         isDirectory: Bool,
@@ -101,9 +156,19 @@ final class FileNameCell: NSTableCellView {
         isExpanding: Bool,
         onToggle: @escaping () -> Void
     ) {
+        applyStyle(style)
         textField?.stringValue = name
         self.onToggle = onToggle
 
+        if style == .column {
+            // 分栏：无展开三角，右侧箭头表示「还有下一列」
+            disclosure.isHidden = true
+            disclosure.image = nil
+            chevron.isHidden = !isDirectory
+            return
+        }
+
+        chevron.isHidden = true
         // 三角、图标、文字整体右移：缩进作用于整个内容块，而不是只推文字
         let indent = CGFloat(max(0, depth)) * Self.indentPerLevel
         disclosureLeading?.constant = 2 + indent
@@ -229,6 +294,9 @@ final class SwifileTableView: NSTableView {
         previousClickRow = lastClickRow
         lastClickRow = clickedRow
         if clickedRow < 0 {
+            // 空白区按下也要让表格拿到键盘焦点：否则框选出来的选中会一直是
+            // 未聚焦的灰色（分栏里尤其明显，用户看到的就是「选不中、发灰」）
+            window?.makeFirstResponder(self)
             onEmptyAreaClick?()
             deselectAll(nil)
             // 空白区域按下开始框选：拖动时按矩形覆盖的行实时更新选中（访达同款）。
@@ -239,7 +307,10 @@ final class SwifileTableView: NSTableView {
         } else {
             // 先完成选中，再切换窗格焦点。焦点切换会带动一轮窗口重绘，
             // 排在选中之前会让点击那一行的反馈慢半拍。
-            if !NSEvent.modifierFlags.contains(.command), !NSEvent.modifierFlags.contains(.shift) {
+            // 修饰键必须读事件自己的 flags：NSEvent.modifierFlags 是「当前键盘状态」，
+            // 与正在处理的这次点击不一定一致，会把 ⌘ 点选当成普通点击先替换、
+            // 再被系统按 ⌘ 切换掉，表现为「⌘ 点选把选中清空」。
+            if !event.modifierFlags.contains(.command), !event.modifierFlags.contains(.shift) {
                 selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
             }
             onRowClickActivate?()
@@ -249,8 +320,8 @@ final class SwifileTableView: NSTableView {
             // 3. 不交给它也就不会再有 doubleAction，双击打开改由这里判定并回调。
             // 双击成立条件：与上一次点击落在同一行（系统的 clickCount 不区分落在哪一行）。
             if event.clickCount >= 2,
-               !NSEvent.modifierFlags.contains(.command),
-               !NSEvent.modifierFlags.contains(.shift) {
+               !event.modifierFlags.contains(.command),
+               !event.modifierFlags.contains(.shift) {
                 let sameRow = previousClickRow == clickedRow
                 // 重置行序，防止三击再打开一次
                 previousClickRow = -1
@@ -301,7 +372,12 @@ final class SwifileTableView: NSTableView {
     /// 框选矩形覆盖到的行整体选中（列表视图按行判定，不按像素）
     private func applyMarqueeSelection() {
         guard marqueeRect.width >= 1 || marqueeRect.height >= 1 else { return }
-        let range = rows(in: marqueeRect)
+        // 纯竖直拖动时矩形宽度为 0，rows(in:) 会判成不相交、一行都选不中；
+        // 撑到 1pt，让命中的是「扫过的行」而不是「有面积的矩形」
+        var rect = marqueeRect
+        rect.size.width = max(rect.width, 1)
+        rect.size.height = max(rect.height, 1)
+        let range = rows(in: rect)
         guard range.length > 0 else {
             if !selectedRowIndexes.isEmpty { deselectAll(nil) }
             return

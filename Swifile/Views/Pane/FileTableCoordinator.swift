@@ -451,6 +451,8 @@ import Observation
         func handleEmptyClick() {
             parent.onActivate()
             selectionStore?.clear()
+            // 分栏：空白点击清空选中，右列/预览列随之收起
+            parent.onSelectionChanged?([])
         }
 
         /// 表格的键盘焦点进出：写入 activity，可见行的选中色随之在强调/弱化间切换
@@ -495,8 +497,15 @@ import Observation
                 rowView.identifier = identifier
             }
             let activity = self.activity
-            rowView.emphasizedProvider = { [weak activity] in
+            let isColumn = parent.mode == .column
+            rowView.emphasizedProvider = { [weak activity, weak tableView] in
                 guard let activity else { return false }
+                if isColumn {
+                    // 分栏：只有第一响应者所在的表格用强调色（蓝），父列保持弱化（灰），
+                    // 与访达一致；框选/键盘都在同一张表内，选中样式与列表完全相同
+                    guard let tableView else { return false }
+                    return tableView.window?.firstResponder === tableView || tableView.currentEditor() != nil
+                }
                 return activity.isActive && activity.hasKeyboardFocus
             }
             return rowView
@@ -521,6 +530,13 @@ import Observation
             guard let store = selectionStore, store.urls != newSelection else { return }
             store.set(newSelection)
             lastSelectionGeneration = store.generation
+            // 分栏：把选中按显示顺序回报给列面板（展开右列 / 预览列都由它分发）
+            if let callback = parent.onSelectionChanged {
+                let ordered = tableView.selectedRowIndexes.compactMap { index in
+                    index < currentFiles.count ? currentFiles[index] : nil
+                }
+                callback(ordered)
+            }
         }
 
         // MARK: - Sort / Double click
@@ -907,6 +923,7 @@ import Observation
                 cell.identifier = identifier
             }
             cell.configure(
+                style: parent.mode == .column ? .column : .list,
                 name: file.name,
                 depth: file.depth,
                 isDirectory: file.isDirectory,
