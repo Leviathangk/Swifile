@@ -211,46 +211,55 @@ private struct IconCell: View {
 
     var body: some View {
         let _ = { if PerfHarness.isEnabled { PerfCounters.iconCellEvals &+= 1 } }()
-        VStack(spacing: 6) {
+        VStack(spacing: 10) {
             iconView
                 .frame(width: 64, height: 64)
-
-            // 进入改名时把名称换成输入框，位置与字号保持一致
-            if isRenaming, let request = renameRequest {
-                InlineRenameField(
-                    initialName: request.initialName,
-                    isDirectory: file.isDirectory,
-                    fontSize: 12,
-                    height: 18,
-                    onCommit: { name in
-                        pane.consumeRenameRequest(token: request.token)
-                        PaneOperations.rename(file.url, to: name, in: pane)
-                    },
-                    onCancel: {
-                        pane.consumeRenameRequest(token: request.token)
-                    }
+                // 访达的选中底板是比图标大一圈的灰色圆角方块：
+                // 先给图标留出 88×88 的位置，底板铺满这一块，图标居中留白
+                .frame(width: 88, height: 88)
+                .background(
+                    IconGlyphBackground(
+                        activity: activity,
+                        url: file.url,
+                        selectionStore: selectionStore
+                    )
                 )
-                .frame(height: 18)
-                .padding(.horizontal, 2)
-            } else {
-                // 名称颜色下沉到子视图：选择变化只重算这一个 Text，
-                // 格子的 body 不再依赖选择集合，点击不会连带重算整个可见网格。
-                IconNameLabel(name: file.name, url: file.url, selectionStore: selectionStore)
+
+            // 改名与普通名称共用固定高度，切换时输入框不会把整行顶高
+            Group {
+                if isRenaming, let request = renameRequest {
+                    InlineRenameField(
+                        initialName: request.initialName,
+                        isDirectory: file.isDirectory,
+                        fontSize: 12,
+                        height: 18,
+                        style: .iconLabel,
+                        onCommit: { name in
+                            pane.consumeRenameRequest(token: request.token)
+                            PaneOperations.rename(file.url, to: name, in: pane)
+                        },
+                        onCancel: {
+                            pane.consumeRenameRequest(token: request.token)
+                        }
+                    )
+                    .padding(.horizontal, 2)
+                } else {
+                    // 名称颜色下沉到子视图：选择变化只重算这一个 Text，
+                    // 格子的 body 不再依赖选择集合，点击不会连带重算整个可见网格。
+                    IconNameLabel(
+                        name: file.name,
+                        url: file.url,
+                        activity: activity,
+                        selectionStore: selectionStore
+                    )
+                }
             }
+            .frame(height: 22)
         }
         .padding(6)
         // 宽度跟随网格列宽：固定宽度一旦超过列宽，选中背景会贴边被裁掉
         .frame(maxWidth: .infinity)
-        .frame(height: 96)
-        .background(
-            // 轻微内缩，让选中框与格子边缘留出余量，圆角更接近访达的观感
-            IconSelectionBackground(
-                activity: activity,
-                url: file.url,
-                selectionStore: selectionStore
-            )
-            .padding(2)
-        )
+        .frame(height: 132)
         .contentShape(Rectangle())
         // 按下即选中 + 松手时自判双击。改名期间不再响应，输入框里要能点选、拖选文字。
         // 双 click 不再用 onTapGesture(count: 2)：它与按下手势同时识别时，
@@ -349,32 +358,51 @@ private struct IconCell: View {
     }
 }
 
-/// 图标选中背景：自己订阅选择集合与窗格活动状态。
-/// 选择、焦点变化都只重算这一层，格子的 body 不依赖选择集合，
-/// 避免每次点击都连带重算整个可见网格（几十个格子）。
-private struct IconSelectionBackground: View {
+/// 图标背后的选中底：访达图标视图选中时是一块灰色圆角方块，而不是整格蓝色。
+/// 单独订阅选择集合与窗格活动状态，避免每次点击重算整个可见网格。
+private struct IconGlyphBackground: View {
     let activity: PaneActivity
     let url: URL
     let selectionStore: SelectionStore
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 8)
+        RoundedRectangle(cornerRadius: 12)
             .fill(fill)
     }
 
     private var fill: Color {
         guard selectionStore.contains(url) else { return .clear }
-        // 焦点不在内容区（例如点了搜索框）时降到弱化色，避免两块高亮同时出现
+        // 焦点不在内容区时整体减淡，和名称标签的弱化色保持一致
+        return activity.isActive && activity.hasKeyboardFocus
+            ? Color(nsColor: .quaternaryLabelColor)
+            : Color(nsColor: .quaternaryLabelColor).opacity(0.6)
+    }
+}
+
+/// 名称标签的圆角底：选中时是访达那种蓝色胶囊，窗格失焦退成灰色。
+private struct IconLabelPill: View {
+    let activity: PaneActivity
+    let url: URL
+    let selectionStore: SelectionStore
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(fill)
+    }
+
+    private var fill: Color {
+        guard selectionStore.contains(url) else { return .clear }
         return activity.isActive && activity.hasKeyboardFocus
             ? Color.accentColor
             : Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     }
 }
 
-/// 名称文字：颜色跟随选中，单独订阅选择集合，把观察范围压到最小
+/// 名称标签：文字颜色与蓝色胶囊底都跟随选中，单独订阅选择集合，把观察范围压到最小
 private struct IconNameLabel: View {
     let name: String
     let url: URL
+    let activity: PaneActivity
     let selectionStore: SelectionStore
 
     var body: some View {
@@ -384,6 +412,12 @@ private struct IconNameLabel: View {
             .multilineTextAlignment(.center)
             .truncationMode(.middle)
             .foregroundStyle(selectionStore.contains(url) ? Color.white : Color.primary)
+            // 内边距让胶囊包住文字，而不是铺满整格
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(
+                IconLabelPill(activity: activity, url: url, selectionStore: selectionStore)
+            )
     }
 }
 
