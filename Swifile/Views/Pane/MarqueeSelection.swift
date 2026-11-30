@@ -12,6 +12,10 @@ import SwiftUI
 ///
 /// 坐标约定：itemFrames 统一用 SwiftUI `.global`（左上原点、y 向下）；
 /// 事件点按「窗口高度 − y」换算到同一坐标系，绘制时再换回本视图局部坐标。
+///
+/// 右键也在这里处理：SwiftUI 的 contextMenu 不会改变选中，而访达的规则是
+/// 「右键按下即选中目标」，菜单出现时目标项已经带高亮。事件照常放行，
+/// 菜单仍由 SwiftUI 弹出，这里只负责在菜单出现前把选中状态落下去。
 struct MarqueeOverlay: NSViewRepresentable {
     /// 条目 frame（SwiftUI .global 坐标）
     let itemFrames: [URL: CGRect]
@@ -21,15 +25,29 @@ struct MarqueeOverlay: NSViewRepresentable {
     let onSelect: (Set<URL>) -> Void
     /// 框选结束
     let onEnd: () -> Void
+    /// 右键落在某条目上（菜单弹出前调用）
+    var onItemRightClick: ((URL) -> Void)? = nil
 
     func makeNSView(context: Context) -> MarqueeHostView {
         let view = MarqueeHostView()
-        view.apply(itemFrames: itemFrames, onBegin: onBegin, onSelect: onSelect, onEnd: onEnd)
+        view.apply(
+            itemFrames: itemFrames,
+            onBegin: onBegin,
+            onSelect: onSelect,
+            onEnd: onEnd,
+            onItemRightClick: onItemRightClick
+        )
         return view
     }
 
     func updateNSView(_ nsView: MarqueeHostView, context: Context) {
-        nsView.apply(itemFrames: itemFrames, onBegin: onBegin, onSelect: onSelect, onEnd: onEnd)
+        nsView.apply(
+            itemFrames: itemFrames,
+            onBegin: onBegin,
+            onSelect: onSelect,
+            onEnd: onEnd,
+            onItemRightClick: onItemRightClick
+        )
     }
 }
 
@@ -39,6 +57,7 @@ final class MarqueeHostView: NSView {
     private var onBegin: (() -> Void)?
     private var onSelect: ((Set<URL>) -> Void)?
     private var onEnd: (() -> Void)?
+    private var onItemRightClick: ((URL) -> Void)?
 
     private var monitor: Any?
     /// 框选起点（SwiftUI .global 坐标）
@@ -54,12 +73,14 @@ final class MarqueeHostView: NSView {
         itemFrames: [URL: CGRect],
         onBegin: @escaping () -> Void,
         onSelect: @escaping (Set<URL>) -> Void,
-        onEnd: @escaping () -> Void
+        onEnd: @escaping () -> Void,
+        onItemRightClick: ((URL) -> Void)?
     ) {
         self.itemFrames = itemFrames
         self.onBegin = onBegin
         self.onSelect = onSelect
         self.onEnd = onEnd
+        self.onItemRightClick = onItemRightClick
     }
 
     override func viewDidMoveToWindow() {
@@ -74,7 +95,7 @@ final class MarqueeHostView: NSView {
     private func installMonitor() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]
         ) { [weak self] event in
             guard let self else { return event }
             return MainActor.assumeIsolated {
@@ -98,6 +119,14 @@ final class MarqueeHostView: NSView {
         )
 
         switch event.type {
+        case .rightMouseDown:
+            // 只有落在条目上的右键才由这里处理；空白区域交给 SwiftUI 的目录菜单。
+            // 不吞事件：选中先落下去，菜单随后由 SwiftUI 正常弹出。
+            guard globalFrame.contains(global) else { return event }
+            if let url = itemFrames.first(where: { $0.value.contains(global) })?.key {
+                onItemRightClick?(url)
+            }
+            return event
         case .leftMouseDown:
             // 起点必须在本覆盖层范围内、且不落在任何条目上（落在条目上交给条目自己）
             guard globalFrame.contains(global) else { return event }

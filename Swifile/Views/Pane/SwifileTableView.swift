@@ -209,41 +209,62 @@ final class PaneRowView: NSTableRowView {
     /// 查询当前是否应当用强调色画选中
     var emphasizedProvider: (() -> Bool)?
 
-    /// 选中块的内缩与圆角：访达的选中不是通栏直角块，而是左右留白、四角微圆。
-    /// 系统默认 drawSelection 画的是铺满整行的矩形，这里自己画。
-    private static let selectionInsetX: CGFloat = 4
-    private static let selectionInsetY: CGFloat = 1
+    /// 选中描边的圆角：访达的选中是四角微圆，不是通栏直角块。
     private static let selectionCornerRadius: CGFloat = 5
 
     override var isEmphasized: Bool {
         get {
-            // 窗口失去焦点时，系统把选中整体降为弱化色
-            guard window?.isKeyWindow ?? true else { return false }
+            // 窗口失去焦点时，系统把选中整体降为弱化色。
+            // 但右键菜单弹出期间菜单窗口会成为 key window，应用本身仍在前台；
+            // 这种情况要继续用强调色，否则描边会变成一根失焦灰/白线。
+            guard (window?.isKeyWindow ?? true) || NSApp.isActive else { return false }
             return emphasizedProvider?() ?? true
         }
         set { super.isEmphasized = newValue }
     }
 
+    /// 选中行不要系统铺的那层高亮底。
+    /// NSTableRowView 默认会先给选中行画一层系统选中背景，再让选中样式画内容；
+    /// 我们画的是内缩的圆角描边，系统底色就会从边缘漏出来——那一圈「直角大白边」。
+    /// 选中行的底色改为与相邻行相同的交替色，选中样式完全由这里决定。
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard isSelected, let tableView = superview as? NSTableView else {
+            super.drawBackground(in: dirtyRect)
+            return
+        }
+        // 交替底色由「基色 + 半透明覆盖色」两层叠成（第二层是带 alpha 的白色），
+        // 直接铺第二层会显成白色，必须先把基色铺满。
+        let colors = NSColor.alternatingContentBackgroundColors
+        let row = max(0, tableView.row(for: self))
+        let index = colors.isEmpty ? 0 : row % colors.count
+        let base = colors.first ?? tableView.backgroundColor
+        base.setFill()
+        dirtyRect.fill()
+        if index > 0, index < colors.count {
+            colors[index].setFill()
+            dirtyRect.fill()
+        }
+    }
+
+    /// 选中样式：访达的列表/分栏是圆角描边，不是整行铺蓝底。
+    /// 系统只负责告诉行「被选中了」，底色由 drawBackground 铺，
+    /// 这里在行内容下面描一圈，右键菜单弹出期间也保持同一套。
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
-        // 行的 bounds 比可视区宽：style = .inset 的表格会在内容右侧留出内边距，
-        // 行的 frame 宽度 = 列宽合计 + 内边距。直接按 bounds 画，右边那点内缩
-        // 就落进内边距里、被可视区裁掉，看起来只有左边有留白。
-        // 以「这一行真正可见的范围」为准，左右留白才会对称。
         let drawBounds = visibleRect.isEmpty ? bounds : visibleRect
-        let rect = drawBounds.insetBy(dx: Self.selectionInsetX, dy: Self.selectionInsetY)
+        let rect = drawBounds.insetBy(dx: 2, dy: 1)
         guard rect.width > 0, rect.height > 0 else { return }
-
-        // isEmphasized 已综合窗格焦点与窗口焦点，直接取系统选中色
-        let fill = isEmphasized
-            ? NSColor.selectedContentBackgroundColor
-            : NSColor.unemphasizedSelectedContentBackgroundColor
-        fill.setFill()
-        NSBezierPath(
+        let path = NSBezierPath(
             roundedRect: rect,
             xRadius: Self.selectionCornerRadius,
             yRadius: Self.selectionCornerRadius
-        ).fill()
+        )
+        path.lineWidth = 2
+        (isEmphasized
+            ? NSColor.controlAccentColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor
+        ).setStroke()
+        path.stroke()
     }
 }
 
@@ -278,16 +299,67 @@ final class SwifileTableView: NSTableView {
 
     /// 空白区域给目录级操作，行上仍用文件菜单。
     /// 空白区域右键先清掉高亮：菜单作用于目录，残留的选中行会让人误以为作用于那个文件。
+    /// 行上右键则相反：访达是「右键按下即选中」，未选中项变成唯一选中，
+    /// 已在多选里的项保持整组；并让表格拿焦点、激活窗格，高亮才是蓝色而不是失焦灰。
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
-        if row(at: point) < 0, let emptyAreaMenu {
-            deselectAll(nil)
-            return emptyAreaMenu
+        let clickedRow = row(at: point)
+        if clickedRow < 0 {
+            if let emptyAreaMenu {
+                deselectAll(nil)
+                return emptyAreaMenu
+            }
+            return super.menu(for: event)
         }
+        // 默认菜单路径保留给键盘等场景；鼠标右键走下面的 rightMouseDown
+        window?.makeFirstResponder(self)
+        if !selectedRowIndexes.contains(clickedRow) {
+            selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+        }
+        onRowClickActivate?()
         return super.menu(for: event)
     }
 
+    /// 右键：选中目标后自己从滚动视图弹出菜单。
+    /// 不能交给 NSView 默认的右键路径：默认会把表格当成菜单宿主，
+    /// macOS 26 会在选中行外再套一圈白色「菜单焦点框」，和自绘圆角描边叠成大白边。
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let clickedRow = row(at: point)
+        if clickedRow < 0 {
+            // 空白区域：菜单作用于目录，先清掉行高亮（保持原有行为）
+            deselectAll(nil)
+            if let emptyAreaMenu {
+                popUp(menu: emptyAreaMenu, at: point)
+            }
+            return
+        }
+        window?.makeFirstResponder(self)
+        if !selectedRowIndexes.contains(clickedRow) {
+            selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+        }
+        onRowClickActivate?()
+        if let menu {
+            popUp(menu: menu, at: point)
+        }
+    }
+
+    /// 菜单宿主换成滚动视图：表格不再是菜单所有者，系统就不会再给选中行画白色焦点框。
+    private func popUp(menu: NSMenu, at point: NSPoint) {
+        guard let scrollView = enclosingScrollView else { return }
+        menu.popUp(
+            positioning: nil,
+            at: convert(point, to: scrollView),
+            in: scrollView
+        )
+    }
+
     override func mouseDown(with event: NSEvent) {
+        // 控制键点按与右键同一个菜单语义（访达同款）
+        if event.modifierFlags.contains(.control) {
+            rightMouseDown(with: event)
+            return
+        }
         let localPoint = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: localPoint)
         // 点击行序：双击校验要知道「本次」与「上一次」分别落在哪一行

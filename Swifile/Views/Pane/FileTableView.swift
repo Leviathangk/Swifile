@@ -86,6 +86,8 @@ struct FileTableView: NSViewRepresentable, Equatable {
         // 与访达同款外观：内缩圆角选中 + 交替行背景（斑马纹）。
         // 这两项本来就是 AppKit 的原生能力，先前被关掉后改为自行绘制，反而与系统不一致。
         tableView.style = .inset
+        // 选中样式由 PaneRowView 自绘（访达同款圆角描边）。保留 .regular 让行视图
+        // 拿到 isSelected，但选中底由 drawBackground 自己铺、描边由 drawSelection 自己画。
         tableView.usesAlternatingRowBackgroundColors = true
         // 访达列表的默认行高即 24pt
         tableView.rowHeight = 24

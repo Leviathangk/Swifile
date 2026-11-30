@@ -98,7 +98,14 @@ struct FileIconGridView: View, Equatable {
                     itemFrames: itemFrames,
                     onBegin: { onActivate() },
                     onSelect: { selectionStore.set($0) },
-                    onEnd: {}
+                    onEnd: {},
+                    // 右键按下即选中（访达同款）：点未选中项只选它，点已在多选里的项保持整组
+                    onItemRightClick: { url in
+                        if !selectionStore.contains(url) {
+                            selectionStore.replace(with: url)
+                        }
+                        onActivate()
+                    }
                 )
             )
             .onChange(of: keyboardReveal) { _, reveal in
