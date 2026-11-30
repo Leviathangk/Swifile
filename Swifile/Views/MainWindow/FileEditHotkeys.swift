@@ -82,7 +82,7 @@ final class FileEditHotkeyView: NSView {
             && (event.keyCode == 125 || event.keyCode == 126)
         guard isIconArrowKey || !event.isARepeat else { return event }
 
-        let selected = selectedItems(in: pane)
+        let selected = FileActions.selectedItems(in: pane)
 
         // 无修饰键方向键：图标视图移动选中。
         // 列表视图交给 NSTableView 原生处理（选中会同步回 SelectionStore）；
@@ -228,12 +228,4 @@ final class FileEditHotkeyView: NSView {
     }
 
     /// 按显示顺序取选中项；分栏视图的选择可能不在 filteredFiles 里，用 URL 现场构造。
-    private func selectedItems(in pane: PaneState) -> [FileItem] {
-        let urls = pane.selectionStore.urls
-        guard !urls.isEmpty else { return [] }
-        let displayed = pane.filteredFiles.filter { urls.contains($0.url) }
-        let shown = Set(displayed.map(\.url))
-        let missing = urls.subtracting(shown).sorted { $0.path < $1.path }
-        return displayed + missing.map { FileItem.make(url: $0) }
-    }
 }

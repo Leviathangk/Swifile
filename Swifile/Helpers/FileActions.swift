@@ -288,6 +288,18 @@ enum FileActions {
     // MARK: - 拷贝 / 剪切
 
     /// 拷贝到剪贴板（⌘C）。写入标准 file URL，可以直接粘到访达。
+    /// 快捷键和菜单共用的「当前选中项」：优先用目录里已加载的 FileItem，
+    /// 选中项暂时不在当前列表里时再按 URL 补齐。
+    @MainActor
+    static func selectedItems(in pane: PaneState) -> [FileItem] {
+        let urls = pane.selectionStore.urls
+        guard !urls.isEmpty else { return [] }
+        let displayed = pane.filteredFiles.filter { urls.contains($0.url) }
+        let shown = Set(displayed.map(\.url))
+        let missing = urls.subtracting(shown).sorted { $0.path < $1.path }
+        return displayed + missing.map { FileItem.make(url: $0) }
+    }
+
     static func copy(_ files: [FileItem]) {
         FileClipboard.write(files.map(\.url), asCut: false)
     }

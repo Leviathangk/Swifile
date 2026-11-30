@@ -45,33 +45,40 @@ struct FileIconGridView: View, Equatable {
             lhs.keyboardReveal == rhs.keyboardReveal
     }
 
+    /// 单元格 + 框选命中用的 frame；单独拆出来，避免 ForEach 里的表达式类型推断超时
+    @ViewBuilder
+    private func cellView(for file: FileItem) -> some View {
+        IconCell(
+            file: file,
+            allFiles: files,
+            fileGeneration: fileGeneration,
+            activity: activity,
+            selectionStore: selectionStore,
+            onActivate: onActivate,
+            onDoubleClick: onDoubleClick,
+            quickAccess: quickAccess,
+            staging: staging,
+            preview: preview,
+            pane: pane,
+            renameRequest: renameRequest
+        )
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: IconFramePreferenceKey.self,
+                    value: [file.url: geo.frame(in: .global)]
+                )
+            }
+        )
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .topLeading) {
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(files) { file in
-                            IconCell(
-                                file: file,
-                                fileGeneration: fileGeneration,
-                                activity: activity,
-                                selectionStore: selectionStore,
-                                onActivate: onActivate,
-                                onDoubleClick: onDoubleClick,
-                                quickAccess: quickAccess,
-                                staging: staging,
-                                preview: preview,
-                                pane: pane,
-                                renameRequest: renameRequest
-                            )
-                            .background(
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: IconFramePreferenceKey.self,
-                                        value: [file.url: geo.frame(in: .global)]
-                                    )
-                                }
-                            )
+                            cellView(for: file)
                         }
                     }
                     .padding(12)
@@ -139,6 +146,8 @@ private struct IconFramePreferenceKey: PreferenceKey {
 /// 图标使用 SwiftUI 原生 Image：单元格数量多，逐格建立 AppKit 桥接的代价很高。
 private struct IconCell: View {
     let file: FileItem
+    /// 网格当前展示的全部文件：右键已在多选里的项时，菜单要作用于整组选中项
+    let allFiles: [FileItem]
     let fileGeneration: UInt64
     let activity: PaneActivity
     let selectionStore: SelectionStore
@@ -176,6 +185,7 @@ private struct IconCell: View {
 
     init(
         file: FileItem,
+        allFiles: [FileItem],
         fileGeneration: UInt64,
         activity: PaneActivity,
         selectionStore: SelectionStore,
@@ -188,6 +198,7 @@ private struct IconCell: View {
         renameRequest: PaneState.RenameRequest?
     ) {
         self.file = file
+        self.allFiles = allFiles
         self.fileGeneration = fileGeneration
         self.activity = activity
         self.selectionStore = selectionStore
@@ -311,12 +322,22 @@ private struct IconCell: View {
         .contextMenu {
             FileContextMenu(
                 pane: pane,
-                files: [file],
+                files: contextFiles,
                 staging: staging,
                 preview: preview,
                 quickAccess: quickAccess
             )
         }
+    }
+
+    /// 右键菜单作用的文件：点的是多选中的一项就带上整组，否则只作用于当前项
+    private var contextFiles: [FileItem] {
+        let selected = selectionStore.urls
+        guard selected.count > 1,
+              selected.contains(file.url.standardizedFileURL) else {
+            return [file]
+        }
+        return allFiles.filter { selected.contains($0.url.standardizedFileURL) }
     }
 
     @ViewBuilder
