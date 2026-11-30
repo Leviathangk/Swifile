@@ -39,6 +39,8 @@ import Observation
         var lastDirectory: URL?
         /// 下一次重载是否把滚动位置归零（换目录时置位）
         var resetScrollOnNextReload = false
+        /// 上一次真正显示过的目录：重载时目录变了就强制归零
+        private var lastReloadedDirectory: URL?
 
         deinit {
             if let monitor = renameClickMonitor {
@@ -407,7 +409,12 @@ import Observation
                 return
             }
 
-            let oldOrigin = resetScrollOnNextReload ? .zero : scrollView.contentView.bounds.origin
+            let oldOrigin = scrollView.contentView.bounds.origin
+            let directoryChanged = lastReloadedDirectory != parent.directory
+            if directoryChanged {
+                lastReloadedDirectory = parent.directory
+            }
+            let resetToTop = resetScrollOnNextReload || directoryChanged
             resetScrollOnNextReload = false
             tableView = table
             reloadScheduled = false
@@ -430,9 +437,17 @@ import Observation
             // 新建、粘贴之后目标行出现在这一帧，改名请求此时才落得到具体的行
             applyPendingRename()
 
-            let maxY = max(0, table.bounds.height - scrollView.contentView.bounds.height)
-            scrollView.contentView.scroll(to: NSPoint(x: oldOrigin.x, y: min(oldOrigin.y, maxY)))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+            if resetToTop {
+                // 不写死 0：滚动区把表头叠在内容上，AppKit 知道表头下沿在哪，
+                // 让第 0 行滚进可视区（写死 0 会把首行顶到表头底下）
+                if table.numberOfRows > 0 {
+                    table.scrollRowToVisible(0)
+                }
+            } else {
+                let maxY = max(0, table.bounds.height - scrollView.contentView.bounds.height)
+                scrollView.contentView.scroll(to: NSPoint(x: oldOrigin.x, y: min(oldOrigin.y, maxY)))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
         }
 
         func applySelectionToTable(_ selection: Set<URL>, tableView: NSTableView) {
