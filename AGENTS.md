@@ -79,10 +79,15 @@ REL=build/release
 APP="$REL/Swifile.app"
 rm -rf "$REL" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# 二进制
+# 二进制：Universal 2（Apple Silicon + Intel）
 xcrun swiftc -O -j 6 -swift-version 5 -target arm64-apple-macos14.0 \
-  -module-name Swifile -o "$APP/Contents/MacOS/Swifile" \
+  -module-name Swifile -o "$REL/Swifile-arm64" \
   $(find Swifile -name '*.swift' -type f | sort)
+xcrun swiftc -O -j 6 -swift-version 5 -target x86_64-apple-macos14.0 \
+  -module-name Swifile -o "$REL/Swifile-x86_64" \
+  $(find Swifile -name '*.swift' -type f | sort)
+lipo -create -output "$APP/Contents/MacOS/Swifile" "$REL/Swifile-arm64" "$REL/Swifile-x86_64"
+rm -f "$REL/Swifile-arm64" "$REL/Swifile-x86_64"
 
 # Info.plist 里是 Xcode 变量，发布包要展开成真实值
 PLIST="$APP/Contents/Info.plist"

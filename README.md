@@ -73,15 +73,16 @@ open Swifile.xcodeproj
 不装 xcodegen 也可以直接编译一个可执行文件：
 
 ```bash
-xcrun swiftc -O -j 2 \
-  -swift-version 5 \
-  -target arm64-apple-macos14.0 \
-  -module-name Swifile \
-  -o Swifile \
-  $(find Swifile -name '*.swift')
+# 通用二进制（Apple Silicon + Intel）
+xcrun swiftc -O -j 2 -swift-version 5 -target arm64-apple-macos14.0 \
+  -module-name Swifile -o build/Swifile-arm64 $(find Swifile -name '*.swift')
+xcrun swiftc -O -j 2 -swift-version 5 -target x86_64-apple-macos14.0 \
+  -module-name Swifile -o build/Swifile-x86_64 $(find Swifile -name '*.swift')
+lipo -create -output Swifile build/Swifile-arm64 build/Swifile-x86_64
 ```
 
-当前直接构建目标是 Apple Silicon（arm64）。
+发布产物为 Universal 2（Apple Silicon + Intel），最低 macOS 14.0（Sonoma）。
+Intel 机型需要能升级到 Sonoma；更老的系统不在支持范围。
 
 ## 本地开发
 
