@@ -45,6 +45,9 @@ struct FileColumnView: View {
                                 // 锚点用目录本身而不是下标：body 被 equatable 跳过后
                                 // 闭包会跨帧复用，下标会失效
                                 columnPreviewFile = nil
+                                // 与列表/图标视图对齐：点目录也记入窗格选中集合。
+                                // 否则框选多选后回头点目录，旧的多选高亮会一直挂着。
+                                pane.selectionStore.replace(with: url)
                                 handleSelect(url: url, from: dir)
                             },
                             onSelectFile: { file in
@@ -178,6 +181,8 @@ private struct ColumnPanel: View, Equatable {
     @State private var files: [FileItem] = []
     @State private var isLoading = false
     @State private var loadToken: UInt64 = 0
+    /// 各行 frame（SwiftUI .global 坐标）：空白区框选的命中判定用，随滚动/布局更新
+    @State private var itemFrames: [URL: CGRect] = [:]
 
     /// 只有影响本列内容的设置变了才重算这一列。
     /// 点任意一列的目录都会让父视图重跑 body，没有这道守卫时每一列都要重建一次 List、
@@ -207,12 +212,16 @@ private struct ColumnPanel: View, Equatable {
                     isRenaming: renameRequest?.url == file.url,
                     renameName: renameRequest?.initialName ?? file.name,
                     pane: pane,
+                    selectionStore: pane.selectionStore,
+                    isListSelected: selectedURL == file.url,
                     // 按下即选中：List 的选中由系统在 mouseUp 才提交，等它就慢半拍。
                     // 在行内手势按下那一刻直接选中并分发（目标状态幂等，mouseUp 时系统路径再来一次无害）。
                     onSelect: { select(file) },
                     onDoubleClick: { onDoubleClickFile(file) }
                 )
                 .tag(file.url)
+                // 行 frame 上报：空白区框选的命中判定用
+                .background(ColumnRowFrameReporter(url: file.url))
                 // 拖到侧边栏快速访问用。这里用 onDrag 而不是 draggable：
                 // draggable 会插入拖拽判定，拖慢每次点击，onDrag 走的是原生拖拽路径。
                 .onDrag { NSItemProvider(object: file.url as NSURL) }
@@ -235,6 +244,27 @@ private struct ColumnPanel: View, Equatable {
         // 列的空白区域：给针对本列目录的操作（行上的菜单优先）
         .contextMenu {
             DirectoryContextMenu(pane: pane, directory: directory)
+        }
+        // 空白区域框选：AppKit 事件层实现（与图标视图同一套 MarqueeOverlay）。
+        // 每列一个覆盖层，命中判定只看本列的行 frame，框选天然不跨列。
+        .overlay(
+            MarqueeOverlay(
+                itemFrames: itemFrames,
+                onBegin: {
+                    onActivate()
+                    // 空白处按下先清掉单选（访达同款）；多选清空由 onSelect([]) 完成
+                    selectedURL = nil
+                },
+                onSelect: { urls in
+                    // 框选高亮与窗格选中共用 pane.selectionStore：拖动过程中实时更新，
+                    // 行背景单独订阅（见 ColumnMarqueeBackground），不重建整列
+                    pane.selectionStore.set(urls)
+                },
+                onEnd: {}
+            )
+        )
+        .onPreferenceChange(ColumnRowFrameKey.self) { frames in
+            itemFrames = frames
         }
         .onChange(of: selectedURL) { _, newValue in
             handleSelectionChange(newValue)
@@ -323,6 +353,10 @@ private struct ColumnRow: View {
     /// 改名输入框的初始名字
     let renameName: String
     let pane: PaneState
+    /// 窗格选择集合：框选多选高亮从这里读（与图标视图同一套做法）
+    let selectionStore: SelectionStore
+    /// List 单选正落在这一行：本行高亮让位给 List 自带药丸，避免两层叠加
+    let isListSelected: Bool
     /// 按下即选中（展开下一列或记入窗格选中）
     let onSelect: () -> Void
     /// 双击：进入目录或打开文件
@@ -395,6 +429,15 @@ private struct ColumnRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        // 框选多选高亮：只在本背景层订阅选择集合，选择变化不重算整行
+        .background(
+            ColumnMarqueeBackground(
+                activity: activity,
+                url: file.url,
+                selectionStore: selectionStore,
+                suppressed: isListSelected
+            )
+        )
         // 按下即选中 + 松手时自判双击。改名期间不再响应，输入框里要能点选、拖选文字。
         // 双击不再用 TapGesture(count: 2)：它与按下手势同时识别时，双击序列里的回调
         // 会被扣到系统判定结束（约 350 ms）才发出，双击与快速连点明显迟滞。
@@ -465,5 +508,53 @@ private struct ColumnRow: View {
         )
         guard !Task.isCancelled else { return }
         icon = loaded
+    }
+}
+
+// MARK: - 空白区框选的行 frame 采集
+
+/// 每行把自己的 frame 上报到列面板（SwiftUI .global 坐标），供框选命中判定
+private struct ColumnRowFrameKey: PreferenceKey {
+    static var defaultValue: [URL: CGRect] = [:]
+
+    static func reduce(value: inout [URL: CGRect], nextValue: () -> [URL: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private struct ColumnRowFrameReporter: View {
+    let url: URL
+
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear.preference(
+                key: ColumnRowFrameKey.self,
+                value: [url: geo.frame(in: .global)]
+            )
+        }
+    }
+}
+
+/// 框选多选高亮：与图标视图的 IconSelectionBackground 同一套做法——
+/// 只在本层订阅选择集合与窗格活动状态，选择/焦点变化仅重绘这一层。
+/// 视觉对齐 List 自带的选中药丸（内容框内缩、圆角 5）。
+private struct ColumnMarqueeBackground: View {
+    let activity: PaneActivity
+    let url: URL
+    let selectionStore: SelectionStore
+    /// List 单选正落在这一行：让位给 List 自带药丸，避免两层高亮叠加
+    let suppressed: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 5)
+            .fill(fill)
+    }
+
+    private var fill: Color {
+        guard !suppressed, selectionStore.contains(url) else { return .clear }
+        // 焦点不在内容区（例如点了搜索框）时降到弱化色，与列表/图标视图一致
+        return activity.isActive && activity.hasKeyboardFocus
+            ? Color.accentColor
+            : Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     }
 }
