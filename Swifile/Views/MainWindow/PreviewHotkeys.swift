@@ -79,7 +79,10 @@ final class PreviewHotkeyView: NSView {
             // 按显示顺序取第一个选中的文件；分栏视图的选择不在 filteredFiles 里时
             // 用 URL 现场构造（详情字段由 FileItem.make 统一读取）
             let pane = paneFocus.activePane
-            let file = pane.filteredFiles.first(where: { pane.selectionStore.urls.contains($0.url) })
+            let ordered = (pane.viewMode == .column && !pane.columnContextFiles.isEmpty)
+                ? pane.columnContextFiles
+                : pane.filteredFiles
+            let file = ordered.first(where: { pane.selectionStore.urls.contains($0.url) })
                 ?? pane.selectionStore.urls.first.map { FileItem.make(url: $0) }
             guard let file else { return event }
             preview.item = file

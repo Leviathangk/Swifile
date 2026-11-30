@@ -953,11 +953,34 @@ final class PaneState: Identifiable {
     private(set) var keyboardReveal: KeyboardReveal? = nil
     @ObservationIgnored private var keyboardRevealToken = 0
 
-    /// 方向键移动选中：在显示顺序（filteredFiles）里按 offset 平移，越界停住。
+    /// 分栏视图里最近交互的那一列：条目（显示顺序）与选中写回句柄。
+    /// 分栏的每一列是独立目录，键盘移动、⌘A 必须作用在这一列上，
+    /// 不能用窗格根目录的 filteredFiles，否则会「跨目录」跳到别的栏。
+    @ObservationIgnored var columnContextFiles: [FileItem] = []
+    @ObservationIgnored var columnContextDirectory: URL?
+    @ObservationIgnored var columnContextApplySelection: ((Set<URL>) -> Void)?
+
+    /// 方向键移动选中：在显示顺序里按 offset 平移，越界停住。
     /// 返回移动后的选中项；目录为空时返回 nil。
-    /// 分栏视图的选中不在 filteredFiles 里，此时从第一项（负方向为最后一项）开始。
+    /// 分栏视图优先在最近交互的那一列里移动。
     @discardableResult
     func moveSelection(_ offset: Int) -> FileItem? {
+        if viewMode == .column,
+           !columnContextFiles.isEmpty,
+           let apply = columnContextApplySelection {
+            let files = columnContextFiles
+            let nextIndex: Int
+            if let current = files.firstIndex(where: { selectionStore.urls.contains($0.url) }) {
+                nextIndex = min(max(current + offset, 0), files.count - 1)
+            } else {
+                nextIndex = offset >= 0 ? 0 : files.count - 1
+            }
+            let target = files[nextIndex]
+            apply([target.url])
+            selectionStore.set([target.url])
+            return target
+        }
+
         let files = filteredFiles
         guard !files.isEmpty else { return nil }
 

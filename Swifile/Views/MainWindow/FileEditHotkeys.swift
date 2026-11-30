@@ -120,9 +120,14 @@ final class FileEditHotkeyView: NSView {
                 PaneOperations.duplicate(selected, in: pane)
                 return nil
             case "a":
-                let all = pane.filteredFiles.map(\.url)
+                // 分栏时全选作用于最近交互的那一列，而不是窗格根目录
+                let source: [FileItem] = (pane.viewMode == .column && !pane.columnContextFiles.isEmpty)
+                    ? pane.columnContextFiles
+                    : pane.filteredFiles
+                let all = Set(source.map(\.url))
                 guard !all.isEmpty else { return event }
-                pane.selectionStore.set(Set(all))
+                pane.selectionStore.set(all)
+                pane.columnContextApplySelection?(all)
                 return nil
             case "o":
                 // 无选中时也吞掉：访达 ⌘O 无选中就是无动作，放行会被侧栏接走

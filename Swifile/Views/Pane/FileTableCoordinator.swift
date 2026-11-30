@@ -448,6 +448,10 @@ import Observation
                 isSyncing = true
                 tableView.selectRowIndexes(asIndexSet, byExtendingSelection: false)
                 isSyncing = false
+                // 键盘在列内移动（预览方向键）时，让选中行保持在视野里
+                if let first = asIndexSet.first {
+                    tableView.scrollRowToVisible(first)
+                }
             }
         }
 

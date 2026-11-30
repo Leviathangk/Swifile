@@ -44,8 +44,13 @@ struct FileColumnView: View {
                             pane: pane,
                             refreshToken: refreshTokens[dir] ?? 0,
                             renameRequest: pane.renameRequest,
-                            onSelectionChange: { items in
-                                // 本列选中变化统一从这里分发：点选、键盘、框选同一条路
+                            onSelectionChange: { items, allFiles, applySelection in
+                                // 本列选中变化统一从这里分发：点选、键盘、框选同一条路。
+                                // 记录「最近交互列」的条目与写回句柄，供预览方向键、
+                                // ⌘A 等键盘操作留在当前列内。
+                                pane.columnContextFiles = allFiles
+                                pane.columnContextDirectory = dir
+                                pane.columnContextApplySelection = applySelection
                                 onActivate()
                                 pane.selectionStore.set(Set(items.map(\.url)))
                                 if items.count == 1, items[0].isDirectory {
@@ -138,6 +143,17 @@ struct FileColumnView: View {
     private func resetColumns() {
         columnDirs = [pane.currentDirectory]
         columnPreviewFile = nil
+        clearColumnContextIfNeeded()
+    }
+
+    /// 最近交互的列被移除后，键盘操作不能再写回那一列
+    private func clearColumnContextIfNeeded() {
+        guard let dir = pane.columnContextDirectory else { return }
+        if !columnDirs.contains(dir) {
+            pane.columnContextFiles = []
+            pane.columnContextDirectory = nil
+            pane.columnContextApplySelection = nil
+        }
     }
 
     /// 选中某一列里的目录：截断它右侧的旧列，再把新目录作为新的一列接上
@@ -159,6 +175,7 @@ struct FileColumnView: View {
         let updated = Array(columnDirs.prefix(column + 1))
         if updated != columnDirs {
             columnDirs = updated
+            clearColumnContextIfNeeded()
         }
     }
 }
@@ -195,8 +212,10 @@ private struct ColumnPanel: View, Equatable {
     let refreshToken: UInt64
     /// 窗格级改名请求：落到本列的具体行
     let renameRequest: PaneState.RenameRequest?
-    /// 本列选中变化（按显示顺序，点选/键盘/框选统一走这里）
-    let onSelectionChange: ([FileItem]) -> Void
+    /// 本列选中变化（按显示顺序，点选/键盘/框选统一走这里）。
+    /// 参数：选中项、本列全部条目（显示顺序）、本列选中的写回句柄；
+    /// 后两者供窗格键盘操作（预览方向键、⌘A）限定在当前列内。
+    let onSelectionChange: ([FileItem], [FileItem], @escaping (Set<URL>) -> Void) -> Void
     let onDoubleClickFile: (FileItem) -> Void
     let onActivate: () -> Void
 
@@ -254,7 +273,7 @@ private struct ColumnPanel: View, Equatable {
             isExpanding: { _ in false },
             onToggleExpand: { _ in },
             onSelectionChanged: { items in
-                onSelectionChange(items)
+                onSelectionChange(items, files) { selectionStore.set($0) }
             }
         )
         .equatable()
