@@ -241,8 +241,6 @@ private struct IconCell: View {
                             pane.consumeRenameRequest(token: request.token)
                         }
                     )
-                    // 显式占满名称行并顶对齐，避免代表视图被 40pt 行居中后整体下移
-                    .frame(height: 40, alignment: .top)
                 } else {
                     // 名称颜色下沉到子视图：选择变化只重算这一个 Text，
                     // 格子的 body 不再依赖选择集合，点击不会连带重算整个可见网格。

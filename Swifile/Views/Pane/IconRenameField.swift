@@ -33,9 +33,9 @@ struct IconRenameField: NSViewRepresentable {
         nsView.stop()
     }
 
-    /// 宽度必须听 SwiftUI 给的格子宽度，不能按文字长度撑开
+    /// 宽度听 SwiftUI 给的格子宽度，高度跟着描边框的实际内容走
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: IconRenameEditor, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 40)
+        CGSize(width: proposal.width ?? 0, height: nsView.intrinsicContentSize.height)
     }
 }
 
@@ -54,6 +54,8 @@ final class IconRenameEditor: NSView, NSTextViewDelegate {
     private var dismissMonitor: RenameDismissMonitor?
     private var hasStarted = false
     private var isFinishing = false
+    /// 当前描边框总高度（输入区 + 上下各 2pt 描边）
+    private var contentHeight: CGFloat = 23
 
     init(name: String, selectRange: NSRange, fontSize: CGFloat, maxHeight: CGFloat) {
         self.selectRange = selectRange
@@ -108,7 +110,7 @@ final class IconRenameEditor: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { nil }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+        NSSize(width: NSView.noIntrinsicMetric, height: contentHeight)
     }
 
     override func viewDidMoveToWindow() {
