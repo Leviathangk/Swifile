@@ -257,11 +257,12 @@ final class PaneRowView: NSTableRowView {
         guard bounds.width > 4, bounds.height > 2 else { return }
 
         let radius = Self.selectionCornerRadius
-        let insetX: CGFloat = 4
         let edgeInset: CGFloat = 1
 
         guard let tableView = superview as? NSTableView else {
-            let rect = bounds.insetBy(dx: insetX, dy: edgeInset)
+            let visible = visibleRect.isEmpty ? bounds : visibleRect
+            let inset = Self.selectionHorizontalInset(tableView: nil, row: -1, visible: visible)
+            let rect = visible.insetBy(dx: inset, dy: edgeInset)
             let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
             paint(path, isOutline: contextMenuStyleProvider?() == true)
             return
@@ -271,7 +272,19 @@ final class PaneRowView: NSTableRowView {
         let selected = tableView.selectedRowIndexes
         let hasAbove = row > 0 && selected.contains(row - 1)
         let hasBelow = row + 1 < tableView.numberOfRows && selected.contains(row + 1)
-        let rowRect = bounds.insetBy(dx: insetX, dy: 0)
+
+        // 行的 bounds 比可视区宽：style = .inset 的表格会在右侧留出内边距。
+        // 按 bounds 画，右边会画进内边距、被裁掉，变成贴边直角；横向必须以可见范围为准。
+        let horizontal = visibleRect.isEmpty ? bounds : visibleRect
+        // 选区跟单元格内容对齐：.inset 样式给行两端留了标准内容内边距，
+        // 直接贴到表格边缘会比行内容更靠外，和访达的留白不一致。
+        let insetX = Self.selectionHorizontalInset(tableView: tableView, row: row, visible: horizontal)
+        let rowRect = NSRect(
+            x: horizontal.minX + insetX,
+            y: bounds.minY,
+            width: max(0, horizontal.width - insetX * 2),
+            height: bounds.height
+        )
 
         // 相邻选中行把内侧边多画出一个圆角半径，圆角落在本行边界外被裁掉，
         // 整段选中就拼成一块；只有选区首行的上角、末行的下角保持圆角。
@@ -288,6 +301,28 @@ final class PaneRowView: NSTableRowView {
 
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         paint(path, isOutline: contextMenuStyleProvider?() == true)
+    }
+
+    /// 选区左右内缩：跟第一列单元格的内容起点对齐。
+    /// `.inset` 样式会给行内容留标准内边距（名称单元格从约 16pt 开始），
+    /// 选区贴到表格边缘会比内容更靠外，访达的蓝块则与行内容齐平。
+    /// 拿不到单元格时按样式兜底，保证不会退化成贴边。
+    private static func selectionHorizontalInset(
+        tableView: NSTableView?,
+        row: Int,
+        visible: NSRect
+    ) -> CGFloat {
+        let fallback: CGFloat = tableView?.style == .inset ? 16 : 4
+        guard let tableView, row >= 0, tableView.numberOfColumns > 0,
+              let cell = tableView.view(
+                atColumn: 0,
+                row: row,
+                makeIfNecessary: false
+              )
+        else {
+            return fallback
+        }
+        return max(4, cell.frame.minX - visible.minX)
     }
 
     /// 填充块与描边共用同一套几何；右键只换绘制方式，不改选中范围
