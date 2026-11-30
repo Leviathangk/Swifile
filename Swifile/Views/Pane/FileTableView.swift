@@ -52,6 +52,7 @@ struct FileTableView: NSViewRepresentable, Equatable {
     nonisolated static func == (lhs: FileTableView, rhs: FileTableView) -> Bool {
         lhs.paneId == rhs.paneId &&
             lhs.mode == rhs.mode &&
+            lhs.directory == rhs.directory &&
             lhs.fileGeneration == rhs.fileGeneration &&
             lhs.renameRequest?.token == rhs.renameRequest?.token
     }
@@ -188,6 +189,8 @@ struct FileTableView: NSViewRepresentable, Equatable {
             coordinator.lastDirectory = directory
             // 换了目录，之前没落地的改名请求作废，避免在别的目录里突然进入改名
             coordinator.clearPendingRename()
+            // 新目录从顶部开始显示（复用同一个表格时滚动位置要归零）
+            coordinator.resetScrollOnNextReload = true
         }
         if coordinator.activity !== activity {
             coordinator.activity = activity

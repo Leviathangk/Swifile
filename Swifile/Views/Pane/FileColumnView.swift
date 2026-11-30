@@ -27,8 +27,10 @@ struct FileColumnView: View {
 
             ColumnScrollContainer(contentWidth: totalWidth, scrollToken: scrollToken) {
                 HStack(alignment: .top, spacing: 0) {
-                    // 以目录 URL 作为身份：列被替换时旧列的选中状态随之销毁，不会串到新列
-                    ForEach(columnDirs, id: \.self) { dir in
+                    // 以列位置作为身份：换目录时复用同一列（同一个 NSTableView），
+                    // 只替换内容。用目录 URL 当身份会在每次换目录时重建整列，
+                    // 表格背景重新绘制，看起来像背景闪了一下。
+                    ForEach(Array(columnDirs.enumerated()), id: \.offset) { _, dir in
                         ColumnPanel(
                             directory: dir,
                             showHidden: pane.showHidden,

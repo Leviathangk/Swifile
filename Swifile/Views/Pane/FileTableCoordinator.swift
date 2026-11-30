@@ -37,6 +37,8 @@ import Observation
         private var pendingRename: PaneState.RenameRequest?
         /// 上一次的目录：换目录时作废未落地的改名
         var lastDirectory: URL?
+        /// 下一次重载是否把滚动位置归零（换目录时置位）
+        var resetScrollOnNextReload = false
 
         deinit {
             if let monitor = renameClickMonitor {
@@ -405,7 +407,8 @@ import Observation
                 return
             }
 
-            let oldOrigin = scrollView.contentView.bounds.origin
+            let oldOrigin = resetScrollOnNextReload ? .zero : scrollView.contentView.bounds.origin
+            resetScrollOnNextReload = false
             tableView = table
             reloadScheduled = false
 
