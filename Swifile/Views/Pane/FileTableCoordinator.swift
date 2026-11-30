@@ -622,6 +622,9 @@ import Observation
             if command == .openWith {
                 return makeRowOpenWithItem()
             }
+            if command == .newFile {
+                return makeNewFileItem()
+            }
             let item = NSMenuItem(
                 title: command.title,
                 action: rowSelector(for: command),
@@ -660,6 +663,9 @@ import Observation
             if command == .openWith {
                 return makeDirectoryOpenWithItem()
             }
+            if command == .newFile {
+                return makeNewFileItem()
+            }
             let selector: Selector?
             switch command {
             case .newFolder: selector = #selector(menuCreateFolder(_:))
@@ -683,6 +689,42 @@ import Observation
             item.image = command.menuImage
             item.representedObject = command.rawValue
             return item
+        }
+
+        // MARK: 新建文件子菜单
+
+        /// 「新建」子菜单：行菜单与空白区域菜单共用，目标都是当前目录。
+        private func makeNewFileItem() -> NSMenuItem {
+            let item = NSMenuItem(
+                title: FileMenuCommand.newFile.title,
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.image = FileMenuCommand.newFile.menuImage
+            item.representedObject = FileMenuCommand.newFile.rawValue
+
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for template in NewFileTemplate.allCases {
+                let child = NSMenuItem(
+                    title: template.title,
+                    action: #selector(menuCreateNewFile(_:)),
+                    keyEquivalent: ""
+                )
+                child.target = self
+                child.representedObject = template.rawValue
+                child.image = template.menuImage
+                submenu.addItem(child)
+            }
+            item.submenu = submenu
+            return item
+        }
+
+        @objc func menuCreateNewFile(_ sender: NSMenuItem) {
+            guard let raw = sender.representedObject as? String,
+                  let template = NewFileTemplate(rawValue: raw)
+            else { return }
+            PaneOperations.createFile(template, in: parent.pane, directory: parent.directory)
         }
 
         // MARK: 打开方式子菜单

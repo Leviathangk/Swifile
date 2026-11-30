@@ -183,7 +183,7 @@ enum FileActions {
         }
     }
 
-    // MARK: - 新建文件夹
+    // MARK: - 新建文件夹 / 文件
 
     /// 在当前目录下新建文件夹，重名时自动加序号。
     /// 创建完成后把新目录交给调用方：视图据此刷新、选中并直接进入行内重命名，
@@ -205,6 +205,39 @@ enum FileActions {
                 await MainActor.run { onCreated(target) }
             } catch {
                 NSLog("Failed to create folder at \(target.path(percentEncoded: false)): \(error)")
+            }
+        }
+    }
+
+    /// 在目录下新建常见类型的空文件，重名时自动加序号。
+    /// 完成回调在主线程：视图据此刷新、选中并进入行内重命名。
+    static func createFile(
+        _ template: NewFileTemplate,
+        in directory: URL,
+        onCreated: @escaping (URL) -> Void
+    ) {
+        Task {
+            let manager = FileManager.default
+            var index = 1
+            var target: URL
+            repeat {
+                let base = index == 1 ? "未命名" : "未命名 \(index)"
+                target = directory.appendingPathComponent("\(base).\(template.fileExtension)")
+                index += 1
+            } while manager.fileExists(atPath: target.path(percentEncoded: false))
+
+            do {
+                let data = template.initialContent.data(using: .utf8) ?? Data()
+                guard manager.createFile(
+                    atPath: target.path(percentEncoded: false),
+                    contents: data
+                ) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                await FileSystemHelper.invalidateCache(for: directory)
+                await MainActor.run { onCreated(target) }
+            } catch {
+                NSLog("Failed to create file at \(target.path(percentEncoded: false)): \(error)")
             }
         }
     }
@@ -323,6 +356,7 @@ enum FileMenuCommand: String {
     case addToStaging
     case moveToTrash
     case newFolder
+    case newFile
     case copyDirectoryPath
     case refresh
 
@@ -346,6 +380,7 @@ enum FileMenuCommand: String {
         case .addToStaging: return "添加到暂存区"
         case .moveToTrash: return "移到废纸篓"
         case .newFolder: return "新建文件夹"
+        case .newFile: return "新建"
         case .refresh: return "刷新"
         }
     }
@@ -369,6 +404,7 @@ enum FileMenuCommand: String {
         case .addToStaging: return "tray.and.arrow.down"
         case .moveToTrash: return "trash"
         case .newFolder: return "folder.badge.plus"
+        case .newFile: return "plus"
         case .refresh: return "arrow.clockwise"
         }
     }
@@ -423,6 +459,7 @@ enum FileMenuLayout {
     /// 「拷贝原路径」「跳转到原路径」只在右击单个软链接/别名时出现，
     /// 都属于「去目标处操作」的定位组。
     static let fileGroups: [[FileMenuCommand]] = [
+        [.newFile],
         [.open, .openWith, .quickLook],
         [.rename, .duplicate, .copy, .cut, .paste],
         [.copyPath, .copyOriginalPath, .goToOriginal, .revealInFinder, .openInTerminal],
@@ -434,7 +471,7 @@ enum FileMenuLayout {
     /// `拷贝路径` 与「在终端中打开」「在 Finder 中显示」同组：
     /// 三条都是「去别处操作这个目录」，不是剪贴板动作。
     static let directoryGroups: [[FileMenuCommand]] = [
-        [.newFolder, .paste],
+        [.newFolder, .newFile, .paste],
         [.openWith, .openInTerminal, .revealInFinder, .copyPath],
         [.refresh],
     ]
@@ -454,6 +491,22 @@ enum FileMenuLayout {
 }
 
 // MARK: - 文件右键菜单
+
+/// 「新建」子菜单内容：图标视图与空白区域的 SwiftUI 右键菜单共用。
+private struct NewFileMenuItems: View {
+    let pane: PaneState
+    let directory: URL
+
+    var body: some View {
+        ForEach(NewFileTemplate.allCases) { template in
+            Button {
+                PaneOperations.createFile(template, in: pane, directory: directory)
+            } label: {
+                Label(template.title, systemImage: template.symbol)
+            }
+        }
+    }
+}
 
 /// 文件右键菜单：列视图与图标视图共用，动作全部走 FileActions / PaneOperations。
 /// 列表视图因为宿主是 NSTableView，仍用 AppKit 菜单，但同样按 FileMenuLayout 渲染。
@@ -491,6 +544,12 @@ struct FileContextMenu: View {
     @ViewBuilder
     private func entry(for command: FileMenuCommand) -> some View {
         switch command {
+        case .newFile:
+            Menu {
+                NewFileMenuItems(pane: pane, directory: pane.currentDirectory)
+            } label: {
+                FileMenuLabel(command: .newFile)
+            }
         case .open:
             FileMenuButton(command: .open) {
                 FileActions.open(files) { pane.navigate(to: $0.url) }
@@ -590,6 +649,12 @@ struct DirectoryContextMenu: View {
         case .newFolder:
             FileMenuButton(command: .newFolder) {
                 PaneOperations.createFolder(in: pane, directory: directory)
+            }
+        case .newFile:
+            Menu {
+                NewFileMenuItems(pane: pane, directory: directory)
+            } label: {
+                FileMenuLabel(command: .newFile)
             }
         case .paste:
             FileMenuButton(command: .paste) {

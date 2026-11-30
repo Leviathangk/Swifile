@@ -22,6 +22,19 @@ enum PaneOperations {
         }
     }
 
+    /// 在指定目录新建常见类型文件，刷新后选中并进入改名。
+    /// 分栏右列的目标目录可能不是窗格当前目录，此时不强行选中；
+    /// 改名请求仍会落到该列，行出现后直接进入编辑态。
+    static func createFile(_ template: NewFileTemplate, in pane: PaneState, directory: URL) {
+        FileActions.createFile(template, in: directory) { created in
+            if directory.standardizedFileURL == pane.currentDirectory.standardizedFileURL {
+                pane.selectWhenAvailable([created])
+            }
+            pane.requestRename(url: created, initialName: created.lastPathComponent)
+            pane.refresh()
+        }
+    }
+
     // MARK: - 粘贴
 
     /// 粘贴剪贴板里的文件：带剪切标记时移动，否则复制。
