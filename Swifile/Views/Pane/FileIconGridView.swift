@@ -228,12 +228,11 @@ private struct IconCell: View {
             // 改名与普通名称共用固定高度，切换时输入框不会把整行顶高
             Group {
                 if isRenaming, let request = renameRequest {
-                    InlineRenameField(
+                    IconRenameField(
                         initialName: request.initialName,
                         isDirectory: file.isDirectory,
                         fontSize: 12,
-                        height: 18,
-                        style: .iconLabel,
+                        maxHeight: 34,
                         onCommit: { name in
                             pane.consumeRenameRequest(token: request.token)
                             PaneOperations.rename(file.url, to: name, in: pane)
@@ -242,7 +241,6 @@ private struct IconCell: View {
                             pane.consumeRenameRequest(token: request.token)
                         }
                     )
-                    .padding(.horizontal, 2)
                 } else {
                     // 名称颜色下沉到子视图：选择变化只重算这一个 Text，
                     // 格子的 body 不再依赖选择集合，点击不会连带重算整个可见网格。
@@ -254,12 +252,14 @@ private struct IconCell: View {
                     )
                 }
             }
-            .frame(height: 22)
+            // 最多两行名字；改名框两行封顶，超出在框内滚动
+            .frame(maxWidth: .infinity, alignment: .center)
+            .frame(height: 40, alignment: .top)
         }
         .padding(6)
         // 宽度跟随网格列宽：固定宽度一旦超过列宽，选中背景会贴边被裁掉
         .frame(maxWidth: .infinity)
-        .frame(height: 132)
+        .frame(height: 150)
         .contentShape(Rectangle())
         // 按下即选中 + 松手时自判双击。改名期间不再响应，输入框里要能点选、拖选文字。
         // 双 click 不再用 onTapGesture(count: 2)：它与按下手势同时识别时，
