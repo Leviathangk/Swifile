@@ -208,6 +208,8 @@ final class FileNameCell: NSTableCellView {
 final class PaneRowView: NSTableRowView {
     /// 查询当前是否应当用强调色画选中
     var emphasizedProvider: (() -> Bool)?
+    /// 当前选中是否来自右键：是则画蓝框，否则交回系统画选中底色
+    var contextMenuStyleProvider: (() -> Bool)?
 
     /// 选中描边的圆角：访达的选中是四角微圆，不是通栏直角块。
     private static let selectionCornerRadius: CGFloat = 5
@@ -225,8 +227,8 @@ final class PaneRowView: NSTableRowView {
 
     /// 选中行不要系统铺的那层高亮底。
     /// NSTableRowView 默认会先给选中行画一层系统选中背景，再让选中样式画内容；
-    /// 我们画的是内缩的圆角描边，系统底色就会从边缘漏出来——那一圈「直角大白边」。
-    /// 选中行的底色改为与相邻行相同的交替色，选中样式完全由这里决定。
+    /// 系统那层是通栏直角块，会从我们圆角/内缩的边缘漏出来——那一圈「直角大白边」。
+    /// 选中行的底色改为与相邻行相同的交替色，选中样式完全由 drawSelection 决定。
     override func drawBackground(in dirtyRect: NSRect) {
         guard isSelected, let tableView = superview as? NSTableView else {
             super.drawBackground(in: dirtyRect)
@@ -246,25 +248,64 @@ final class PaneRowView: NSTableRowView {
         }
     }
 
-    /// 选中样式：访达的列表/分栏是圆角描边，不是整行铺蓝底。
-    /// 系统只负责告诉行「被选中了」，底色由 drawBackground 铺，
-    /// 这里在行内容下面描一圈，右键菜单弹出期间也保持同一套。
+    /// 选中样式：
+    /// - 左键/键盘选中：访达同款蓝色圆角填充块，连续多选合并成一块，只有外圈四角圆角；
+    /// - 右键选中：同一块的外轮廓描边，让菜单弹出期间仍能看清选中的是哪些行。
+    /// 系统只负责告诉行「被选中了」，底色由 drawBackground 铺。
     override func drawSelection(in dirtyRect: NSRect) {
-        guard selectionHighlightStyle != .none else { return }
-        let drawBounds = visibleRect.isEmpty ? bounds : visibleRect
-        let rect = drawBounds.insetBy(dx: 2, dy: 1)
-        guard rect.width > 0, rect.height > 0 else { return }
-        let path = NSBezierPath(
-            roundedRect: rect,
-            xRadius: Self.selectionCornerRadius,
-            yRadius: Self.selectionCornerRadius
-        )
-        path.lineWidth = 2
-        (isEmphasized
-            ? NSColor.controlAccentColor
-            : NSColor.unemphasizedSelectedContentBackgroundColor
-        ).setStroke()
-        path.stroke()
+        guard selectionHighlightStyle != .none, isSelected else { return }
+        guard bounds.width > 4, bounds.height > 2 else { return }
+
+        let radius = Self.selectionCornerRadius
+        let insetX: CGFloat = 4
+        let edgeInset: CGFloat = 1
+
+        guard let tableView = superview as? NSTableView else {
+            let rect = bounds.insetBy(dx: insetX, dy: edgeInset)
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            paint(path, isOutline: contextMenuStyleProvider?() == true)
+            return
+        }
+
+        let row = tableView.row(for: self)
+        let selected = tableView.selectedRowIndexes
+        let hasAbove = row > 0 && selected.contains(row - 1)
+        let hasBelow = row + 1 < tableView.numberOfRows && selected.contains(row + 1)
+        let rowRect = bounds.insetBy(dx: insetX, dy: 0)
+
+        // 相邻选中行把内侧边多画出一个圆角半径，圆角落在本行边界外被裁掉，
+        // 整段选中就拼成一块；只有选区首行的上角、末行的下角保持圆角。
+        var rect: NSRect
+        if isFlipped {
+            let top = rowRect.minY + (hasAbove ? -radius : edgeInset)
+            let bottom = rowRect.maxY - (hasBelow ? -radius : edgeInset)
+            rect = NSRect(x: rowRect.minX, y: top, width: rowRect.width, height: bottom - top)
+        } else {
+            let top = rowRect.maxY - (hasAbove ? -radius : edgeInset)
+            let bottom = rowRect.minY + (hasBelow ? -radius : edgeInset)
+            rect = NSRect(x: rowRect.minX, y: bottom, width: rowRect.width, height: top - bottom)
+        }
+
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        paint(path, isOutline: contextMenuStyleProvider?() == true)
+    }
+
+    /// 填充块与描边共用同一套几何；右键只换绘制方式，不改选中范围
+    private func paint(_ path: NSBezierPath, isOutline: Bool) {
+        if isOutline {
+            path.lineWidth = 2
+            (isEmphasized
+                ? NSColor.controlAccentColor
+                : NSColor.unemphasizedSelectedContentBackgroundColor
+            ).setStroke()
+            path.stroke()
+        } else {
+            (isEmphasized
+                ? NSColor.selectedContentBackgroundColor
+                : NSColor.unemphasizedSelectedContentBackgroundColor
+            ).setFill()
+            path.fill()
+        }
     }
 }
 
@@ -285,6 +326,16 @@ final class SwifileTableView: NSTableView {
 
     /// 当前这次选中变化是否由右键触发：分栏据此只选中，不展开下一列
     private(set) var isContextMenuSelection = false
+    /// 当前选中是否保持右键样式（蓝框）；左键/键盘选中会退回系统底色
+    private(set) var isContextMenuSelectionStyle = false
+
+    func setContextMenuSelectionStyle(_ enabled: Bool) {
+        guard isContextMenuSelectionStyle != enabled else { return }
+        isContextMenuSelectionStyle = enabled
+        enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+        }
+    }
 
     /// 双击打开某一行：cc >= 2 的点击由本视图自判后回调，不再走原生 doubleAction
     var onRowDoubleClick: ((Int) -> Void)?
@@ -308,16 +359,22 @@ final class SwifileTableView: NSTableView {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
         if clickedRow < 0 {
+            setContextMenuSelectionStyle(false)
             if let emptyAreaMenu {
+                isContextMenuSelection = true
                 deselectAll(nil)
+                isContextMenuSelection = false
                 return emptyAreaMenu
             }
             return super.menu(for: event)
         }
         // 默认菜单路径保留给键盘等场景；鼠标右键走下面的 rightMouseDown
         window?.makeFirstResponder(self)
+        setContextMenuSelectionStyle(true)
         if !selectedRowIndexes.contains(clickedRow) {
+            isContextMenuSelection = true
             selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+            isContextMenuSelection = false
         }
         onRowClickActivate?()
         return super.menu(for: event)
@@ -331,6 +388,7 @@ final class SwifileTableView: NSTableView {
         let clickedRow = row(at: point)
         if clickedRow < 0 {
             // 空白区域：菜单作用于目录，先清掉行高亮（保持原有行为）
+            setContextMenuSelectionStyle(false)
             isContextMenuSelection = true
             deselectAll(nil)
             isContextMenuSelection = false
@@ -340,6 +398,8 @@ final class SwifileTableView: NSTableView {
             return
         }
         window?.makeFirstResponder(self)
+        // 右键选中保持蓝框，直到下一次左键/键盘选中
+        setContextMenuSelectionStyle(true)
         if !selectedRowIndexes.contains(clickedRow) {
             isContextMenuSelection = true
             selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
@@ -367,6 +427,8 @@ final class SwifileTableView: NSTableView {
             rightMouseDown(with: event)
             return
         }
+        // 左键选中恢复系统背景色，不再保留右键的蓝框
+        setContextMenuSelectionStyle(false)
         let localPoint = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: localPoint)
         // 点击行序：双击校验要知道「本次」与「上一次」分别落在哪一行

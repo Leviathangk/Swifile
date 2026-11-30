@@ -460,6 +460,8 @@ import Observation
             }
             let asIndexSet = selectedIndices as IndexSet
             if tableView.selectedRowIndexes != asIndexSet {
+                // 键盘/程序化换选中时退回系统底色；右键自己的同步不会走到这里
+                (tableView as? SwifileTableView)?.setContextMenuSelectionStyle(false)
                 isSyncing = true
                 tableView.selectRowIndexes(asIndexSet, byExtendingSelection: false)
                 isSyncing = false
@@ -520,6 +522,9 @@ import Observation
             }
             let activity = self.activity
             let isColumn = parent.mode == .column
+            rowView.contextMenuStyleProvider = { [weak tableView] in
+                (tableView as? SwifileTableView)?.isContextMenuSelectionStyle ?? false
+            }
             rowView.emphasizedProvider = { [weak activity, weak tableView] in
                 guard let activity else { return false }
                 if isColumn {
@@ -541,6 +546,9 @@ import Observation
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isSyncing else { return }
             guard let tableView = notification.object as? NSTableView else { return }
+            if let swifile = tableView as? SwifileTableView {
+                swifile.setContextMenuSelectionStyle(swifile.isContextMenuSelection)
+            }
 
             var newSelection = Set<URL>()
             newSelection.reserveCapacity(tableView.selectedRowIndexes.count)
