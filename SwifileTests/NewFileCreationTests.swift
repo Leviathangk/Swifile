@@ -47,4 +47,11 @@ final class NewFileCreationTests: XCTestCase {
         }
         wait(for: [created], timeout: 3)
     }
+
+    func testOnlyShellTemplateHasInitialContent() {
+        for template in NewFileTemplate.allCases where template != .shell {
+            XCTAssertEqual(template.initialContent, "", "\(template.title) 应为空文件")
+        }
+        XCTAssertEqual(NewFileTemplate.shell.initialContent, "#!/bin/zsh\n")
+    }
 }

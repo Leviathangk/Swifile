@@ -59,11 +59,10 @@ enum NewFileTemplate: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 初始内容：空文件；脚本带 shebang，双击/终端执行时少一步。
+    /// 初始内容：只有 Shell 脚本带 shebang，其余保持空文件。
     var initialContent: String {
         switch self {
         case .shell: return "#!/bin/zsh\n"
-        case .python: return "#!/usr/bin/env python3\n"
         default: return ""
         }
     }
