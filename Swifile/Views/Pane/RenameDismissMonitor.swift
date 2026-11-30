@@ -13,6 +13,7 @@ final class RenameDismissMonitor {
     private var clickMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var deactivateObserver: NSObjectProtocol?
+    private var menuObserver: NSObjectProtocol?
 
     /// - Parameter hostView: 改名输入区域；落在它内部（且同窗口）的点击不算「点别处」
     init(hostView: NSView, onDismiss: @escaping () -> Void) {
@@ -47,6 +48,14 @@ final class RenameDismissMonitor {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.dismiss() }
         }
+        // 菜单栏、下拉菜单开始跟踪时不会再进本地鼠标监听，单独收口
+        menuObserver = center.addObserver(
+            forName: NSMenu.didBeginTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
     }
 
     func stop() {
@@ -61,6 +70,10 @@ final class RenameDismissMonitor {
         if let deactivateObserver {
             NotificationCenter.default.removeObserver(deactivateObserver)
             self.deactivateObserver = nil
+        }
+        if let menuObserver {
+            NotificationCenter.default.removeObserver(menuObserver)
+            self.menuObserver = nil
         }
     }
 
