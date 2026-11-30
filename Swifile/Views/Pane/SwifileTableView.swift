@@ -283,6 +283,9 @@ final class SwifileTableView: NSTableView {
     private(set) var lastClickRow = -1
     private(set) var previousClickRow = -1
 
+    /// 当前这次选中变化是否由右键触发：分栏据此只选中，不展开下一列
+    private(set) var isContextMenuSelection = false
+
     /// 双击打开某一行：cc >= 2 的点击由本视图自判后回调，不再走原生 doubleAction
     var onRowDoubleClick: ((Int) -> Void)?
 
@@ -328,7 +331,9 @@ final class SwifileTableView: NSTableView {
         let clickedRow = row(at: point)
         if clickedRow < 0 {
             // 空白区域：菜单作用于目录，先清掉行高亮（保持原有行为）
+            isContextMenuSelection = true
             deselectAll(nil)
+            isContextMenuSelection = false
             if let emptyAreaMenu {
                 popUp(menu: emptyAreaMenu, at: point)
             }
@@ -336,7 +341,9 @@ final class SwifileTableView: NSTableView {
         }
         window?.makeFirstResponder(self)
         if !selectedRowIndexes.contains(clickedRow) {
+            isContextMenuSelection = true
             selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+            isContextMenuSelection = false
         }
         onRowClickActivate?()
         if let menu {

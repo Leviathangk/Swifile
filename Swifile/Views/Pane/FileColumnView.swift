@@ -44,7 +44,7 @@ struct FileColumnView: View {
                             pane: pane,
                             refreshToken: refreshTokens[dir] ?? 0,
                             renameRequest: pane.renameRequest,
-                            onSelectionChange: { items, allFiles, applySelection in
+                            onSelectionChange: { items, allFiles, source, applySelection in
                                 // 本列选中变化统一从这里分发：点选、键盘、框选同一条路。
                                 // 记录「最近交互列」的条目与写回句柄，供预览方向键、
                                 // ⌘A 等键盘操作留在当前列内。
@@ -53,6 +53,9 @@ struct FileColumnView: View {
                                 pane.columnContextApplySelection = applySelection
                                 onActivate()
                                 pane.selectionStore.set(Set(items.map(\.url)))
+                                // 右键只落下选中态：不展开下一列、不截断右侧列、
+                                // 不动预览列（访达同款）
+                                if source == .contextMenu { return }
                                 if items.count == 1, items[0].isDirectory {
                                     // 选中目录：右侧接上新列
                                     columnPreviewFile = nil
@@ -213,9 +216,9 @@ private struct ColumnPanel: View, Equatable {
     /// 窗格级改名请求：落到本列的具体行
     let renameRequest: PaneState.RenameRequest?
     /// 本列选中变化（按显示顺序，点选/键盘/框选统一走这里）。
-    /// 参数：选中项、本列全部条目（显示顺序）、本列选中的写回句柄；
+    /// 参数：选中项、本列全部条目（显示顺序）、变化来源、本列选中的写回句柄；
     /// 后两者供窗格键盘操作（预览方向键、⌘A）限定在当前列内。
-    let onSelectionChange: ([FileItem], [FileItem], @escaping (Set<URL>) -> Void) -> Void
+    let onSelectionChange: ([FileItem], [FileItem], FileSelectionSource, @escaping (Set<URL>) -> Void) -> Void
     let onDoubleClickFile: (FileItem) -> Void
     let onActivate: () -> Void
 
@@ -272,8 +275,8 @@ private struct ColumnPanel: View, Equatable {
             isExpanded: { _ in false },
             isExpanding: { _ in false },
             onToggleExpand: { _ in },
-            onSelectionChanged: { items in
-                onSelectionChange(items, files) { selectionStore.set($0) }
+            onSelectionChanged: { items, source in
+                onSelectionChange(items, files, source) { selectionStore.set($0) }
             }
         )
         .equatable()

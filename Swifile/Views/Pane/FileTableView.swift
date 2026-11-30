@@ -2,6 +2,12 @@ import SwiftUI
 import AppKit
 import Observation
 
+/// 选中变化的来源：右键只落下选中态，不展开/截断分栏（访达同款）。
+enum FileSelectionSource: Equatable {
+    case regular
+    case contextMenu
+}
+
 // MARK: - 高性能 NSTableView 桥接
 /// - 行/单元格复用
 /// - O(1) fileGeneration 判断是否 reload
@@ -45,7 +51,7 @@ struct FileTableView: NSViewRepresentable, Equatable {
     /// 点击展开三角
     let onToggleExpand: (FileItem) -> Void
     /// 选中变化回调（分栏用：展开右列 / 预览）。列表视图传 nil，选中由窗格统一观察
-    var onSelectionChanged: (([FileItem]) -> Void)? = nil
+    var onSelectionChanged: (([FileItem], FileSelectionSource) -> Void)? = nil
 
     /// 父级因工具栏、焦点等无关状态重算时，不触发其它窗格的 AppKit 桥接更新。
     /// 文件内容由 fileGeneration 表示；选择和活动状态各自由 Coordinator 直接观察。

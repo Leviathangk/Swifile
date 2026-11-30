@@ -474,7 +474,7 @@ import Observation
             parent.onActivate()
             selectionStore?.clear()
             // 分栏：空白点击清空选中，右列/预览列随之收起
-            parent.onSelectionChanged?([])
+            parent.onSelectionChanged?([], .regular)
         }
 
         /// 表格的键盘焦点进出：写入 activity，可见行的选中色随之在强调/弱化间切换
@@ -557,7 +557,11 @@ import Observation
                 let ordered = tableView.selectedRowIndexes.compactMap { index in
                     index < currentFiles.count ? currentFiles[index] : nil
                 }
-                callback(ordered)
+                // 右键只选中，不展开下一列；来源交给列面板判断
+                let source: FileSelectionSource =
+                    (tableView as? SwifileTableView)?.isContextMenuSelection == true
+                    ? .contextMenu : .regular
+                callback(ordered, source)
             }
         }
 
