@@ -101,7 +101,10 @@ struct FileTableView: NSViewRepresentable, Equatable {
         tableView.headerView = mode == .list ? FileTableHeaderView() : nil
         // 内容背景色：交替行背景（斑马纹）以它为基准绘制，透明背景会让斑马纹不可见
         tableView.backgroundColor = .controlBackgroundColor
-        tableView.gridStyleMask = []
+        // 行之间的横向分割线交给 PaneRowView 自绘（选中块内部也保留），
+        // 这里打开网格开关，具体颜色按选中状态适配
+        tableView.gridStyleMask = .solidHorizontalGridLineMask
+        tableView.gridColor = .separatorColor
         tableView.allowsMultipleSelection = true
         tableView.allowsEmptySelection = true
         tableView.allowsColumnReordering = false

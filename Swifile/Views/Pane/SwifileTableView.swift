@@ -257,12 +257,12 @@ final class PaneRowView: NSTableRowView {
         guard bounds.width > 4, bounds.height > 2 else { return }
 
         let radius = Self.selectionCornerRadius
+        let insetX: CGFloat = 4
         let edgeInset: CGFloat = 1
 
         guard let tableView = superview as? NSTableView else {
             let visible = visibleRect.isEmpty ? bounds : visibleRect
-            let inset = Self.selectionHorizontalInset(tableView: nil, row: -1, visible: visible)
-            let rect = visible.insetBy(dx: inset, dy: edgeInset)
+            let rect = visible.insetBy(dx: insetX, dy: edgeInset)
             let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
             paint(path, isOutline: contextMenuStyleProvider?() == true)
             return
@@ -276,9 +276,6 @@ final class PaneRowView: NSTableRowView {
         // 行的 bounds 比可视区宽：style = .inset 的表格会在右侧留出内边距。
         // 按 bounds 画，右边会画进内边距、被裁掉，变成贴边直角；横向必须以可见范围为准。
         let horizontal = visibleRect.isEmpty ? bounds : visibleRect
-        // 选区跟单元格内容对齐：.inset 样式给行两端留了标准内容内边距，
-        // 直接贴到表格边缘会比行内容更靠外，和访达的留白不一致。
-        let insetX = Self.selectionHorizontalInset(tableView: tableView, row: row, visible: horizontal)
         let rowRect = NSRect(
             x: horizontal.minX + insetX,
             y: bounds.minY,
@@ -301,28 +298,47 @@ final class PaneRowView: NSTableRowView {
 
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         paint(path, isOutline: contextMenuStyleProvider?() == true)
+        // 系统只给未选中的行调 drawSeparator；选中块内部的分隔线要自己补，
+        // 否则连续多选是一整块纯色，看不出有几行。
+        if hasBelow, contextMenuStyleProvider?() != true {
+            drawSelectionSeparator(rowRect)
+        }
     }
 
-    /// 选区左右内缩：跟第一列单元格的内容起点对齐。
-    /// `.inset` 样式会给行内容留标准内边距（名称单元格从约 16pt 开始），
-    /// 选区贴到表格边缘会比内容更靠外，访达的蓝块则与行内容齐平。
-    /// 拿不到单元格时按样式兜底，保证不会退化成贴边。
-    private static func selectionHorizontalInset(
-        tableView: NSTableView?,
-        row: Int,
-        visible: NSRect
-    ) -> CGFloat {
-        let fallback: CGFloat = tableView?.style == .inset ? 16 : 4
-        guard let tableView, row >= 0, tableView.numberOfColumns > 0,
-              let cell = tableView.view(
-                atColumn: 0,
-                row: row,
-                makeIfNecessary: false
-              )
+    /// 选中块内部的行分隔线：取填充色提亮一档，不用灰色
+    private func drawSelectionSeparator(_ rowRect: NSRect) {
+        let lineY = isFlipped ? bounds.maxY - 1 : bounds.minY
+        let lineRect = NSRect(x: rowRect.minX, y: lineY, width: rowRect.width, height: 1)
+        let fill = isEmphasized
+            ? NSColor.selectedContentBackgroundColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor
+        (fill.blended(withFraction: 0.12, of: .white) ?? .separatorColor).setFill()
+        lineRect.fill()
+    }
+
+    /// 行底部的横向分割线：访达的列表每行之间都有一条线，选中块内部也保留，
+    /// 这样整块蓝色里仍能数清有几行。选中行上的线取选中色提亮一档，不用灰色。
+    override func drawSeparator(in dirtyRect: NSRect) {
+        guard let tableView = superview as? NSTableView,
+              tableView.gridStyleMask.contains(.solidHorizontalGridLineMask),
+              !dirtyRect.isEmpty
         else {
-            return fallback
+            super.drawSeparator(in: dirtyRect)
+            return
         }
-        return max(4, cell.frame.minX - visible.minX)
+        let lineY = isFlipped ? bounds.maxY - 1 : bounds.minY
+        let lineRect = NSRect(x: 0, y: lineY, width: bounds.width, height: 1)
+        let color: NSColor
+        if isSelected {
+            let fill = isEmphasized
+                ? NSColor.selectedContentBackgroundColor
+                : NSColor.unemphasizedSelectedContentBackgroundColor
+            color = fill.blended(withFraction: 0.12, of: .white) ?? .separatorColor
+        } else {
+            color = .separatorColor
+        }
+        color.setFill()
+        lineRect.fill()
     }
 
     /// 填充块与描边共用同一套几何；右键只换绘制方式，不改选中范围
