@@ -257,7 +257,8 @@ final class PaneRowView: NSTableRowView {
         guard bounds.width > 4, bounds.height > 2 else { return }
 
         let radius = Self.selectionCornerRadius
-        let insetX: CGFloat = 4
+        // 访达选中块与窗格边缘的实测间距约 8pt（4pt 偏挤、16pt 偏空）
+        let insetX: CGFloat = 8
         let edgeInset: CGFloat = 1
 
         guard let tableView = superview as? NSTableView else {
