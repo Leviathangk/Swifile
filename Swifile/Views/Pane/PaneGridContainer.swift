@@ -155,7 +155,8 @@ private struct PaneActiveBorder: View {
     let isEnabled: Bool
 
     var body: some View {
-        let isActive = isEnabled && activity.isActive
+        // 拖动有目标窗格时，活动边框暂时让位：同一时间屏幕上只亮一个蓝框
+        let isActive = isEnabled && activity.isActive && !PaneDragActivity.shared.isDraggingOverPane
         // strokeBorder 是内描边：2pt 完整落在窗格内。
         // 用居中描边的 stroke 时，贴着窗口边缘/相邻窗格的那条边有一半画在边界外被裁掉，
         // 最右侧的线看起来只有 1pt（变细）。
