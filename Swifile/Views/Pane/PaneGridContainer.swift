@@ -129,6 +129,23 @@ private struct PaneWrapper: View {
         .background(Color(nsColor: .controlBackgroundColor))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(PaneActiveBorder(activity: pane.activity, isEnabled: showsActiveBorder))
+        // 拖放悬停：整块窗格（地址栏 + 内容区）统一亮一圈固定边框，不随列表滚动移动
+        .overlay(PaneDropBorder(dropTarget: pane.dropTarget))
+    }
+}
+
+/// 拖放目标边框：只订阅 hover 状态，亮/不亮两态；固定画在窗格最外层，
+/// 和活动边框一样用 strokeBorder 内描边，贴边也不会被裁掉半条。
+private struct PaneDropBorder: View {
+    let dropTarget: PaneDropTarget
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 0)
+            .strokeBorder(
+                dropTarget.isTargeted ? Color.accentColor : Color.clear,
+                lineWidth: dropTarget.isTargeted ? 2 : 0
+            )
+            .allowsHitTesting(false)
     }
 }
 

@@ -976,16 +976,17 @@ import Observation
             guard !urls.isEmpty else { return [] }
             let target = dropTarget(row: row, dropOperation: dropOperation)
             guard hasDroppableItems(urls, into: target.directory) else {
-                (tableView as? SwifileTableView)?.isDropHighlighted = false
+                parent.pane.dropTarget.set(false)
                 return []
             }
             if target.isFolderRow {
                 tableView.setDropRow(row, dropOperation: .on)
             } else {
-                // 落在空白/行间：目标是当前目录，清掉系统行指示，整块表格画窗格描边
+                // 落在空白/行间：目标是当前目录，清掉系统行指示（窗格边框由外层固定 overlay 画）
                 tableView.setDropRow(-1, dropOperation: .on)
             }
-            (tableView as? SwifileTableView)?.isDropHighlighted = !target.isFolderRow
+            // 悬停在哪个窗格，哪个窗格的整块边框点亮，与是否落在文件夹行无关
+            parent.pane.dropTarget.set(true)
             // 应用内拖动 = 移动（剪切粘贴）；其它应用拖入仍按复制处理
             let isInternal = info.draggingSource != nil
             if isInternal, info.draggingSourceOperationMask.contains(.move) { return .move }
@@ -998,7 +999,7 @@ import Observation
             row: Int,
             dropOperation: NSTableView.DropOperation
         ) -> Bool {
-            (tableView as? SwifileTableView)?.isDropHighlighted = false
+            parent.pane.dropTarget.set(false)
             let urls = draggedFileURLs(from: info)
             guard !urls.isEmpty else { return false }
             let target = dropTarget(row: row, dropOperation: dropOperation)
@@ -1014,7 +1015,7 @@ import Observation
         }
 
         func tableView(_ tableView: NSTableView, draggingExited info: NSDraggingInfo?) {
-            (tableView as? SwifileTableView)?.isDropHighlighted = false
+            parent.pane.dropTarget.set(false)
         }
 
         @objc func menuMoveToTrash(_ sender: NSMenuItem) {

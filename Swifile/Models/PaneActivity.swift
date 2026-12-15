@@ -27,3 +27,16 @@ final class PaneActivity {
         hasKeyboardFocus = value
     }
 }
+
+/// 拖放悬停状态：独立观察，避免拖动经过窗格时连带刷新文件内容。
+/// 只做「亮/不亮」两态：窗格边框画在固定位置上，不随滚动内容移动。
+@MainActor
+@Observable
+final class PaneDropTarget {
+    private(set) var isTargeted = false
+
+    func set(_ value: Bool) {
+        guard value != isTargeted else { return }
+        isTargeted = value
+    }
+}

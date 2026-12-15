@@ -583,14 +583,6 @@ final class SwifileTableView: NSTableView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        if isDropHighlighted {
-            // 拖到窗格空白区域：整块表格画一圈窗格描边，表示松手会落到当前目录
-            let rect = visibleRect.insetBy(dx: 4, dy: 4)
-            let dropPath = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-            dropPath.lineWidth = 2
-            NSColor.controlAccentColor.setStroke()
-            dropPath.stroke()
-        }
         guard marqueeOrigin != nil, marqueeRect.width > 0 || marqueeRect.height > 0 else { return }
         let path = NSBezierPath(rect: marqueeRect)
         NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
@@ -598,14 +590,6 @@ final class SwifileTableView: NSTableView {
         NSColor.controlAccentColor.setStroke()
         path.lineWidth = 1
         path.stroke()
-    }
-
-    /// 拖放悬停在空白区域时的描边高亮（由拖放目标回调置位）
-    var isDropHighlighted = false {
-        didSet {
-            guard isDropHighlighted != oldValue else { return }
-            needsDisplay = true
-        }
     }
 
     /// 改名框跟随布局：行位置随列宽与滚动变化，由外部在 layout/滚动时回调

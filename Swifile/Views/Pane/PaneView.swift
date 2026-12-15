@@ -9,8 +9,7 @@ struct PaneView: View {
     let staging: StagingState
     let preview: PreviewState
 
-    /// 文件拖到窗格上时的高亮与提示
-    @State private var isDropTarget = false
+    /// 文件拖到窗格上时的提示（边框由 PaneGridContainer 的固定 overlay 统一绘制）
 
     var body: some View {
         PaneBodyView(
@@ -35,15 +34,7 @@ struct PaneView: View {
             return PaneOperations.drop(files, into: pane.currentDirectory, mode: .move, in: pane) { moved in
                 staging.removeItems(withIDs: moved)
             }
-        } isTargeted: { isDropTarget = $0 }
-        .overlay {
-            if isDropTarget {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .padding(3)
-                    .allowsHitTesting(false)
-            }
-        }
+        } isTargeted: { pane.dropTarget.set($0) }
         .alert(dialogTitle, isPresented: dialogBinding) {
             dialogButtons
         } message: {

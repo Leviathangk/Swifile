@@ -42,6 +42,8 @@ final class PaneState: Identifiable {
 
     @ObservationIgnored let selectionStore = SelectionStore()
     @ObservationIgnored let activity = PaneActivity()
+    /// 拖放悬停目标状态：拖到本窗格上时整个窗格（含地址栏）亮一圈边框
+    @ObservationIgnored let dropTarget = PaneDropTarget()
     /// 窗格级告警框：拖放、粘贴、制作副本、重命名共用同一个展示位
     @ObservationIgnored let dialogs = PaneDialogs()
 
