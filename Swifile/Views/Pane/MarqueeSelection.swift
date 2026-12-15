@@ -27,6 +27,8 @@ struct MarqueeOverlay: NSViewRepresentable {
     let onEnd: () -> Void
     /// 右键落在某条目上（菜单弹出前调用）
     var onItemRightClick: ((URL) -> Void)? = nil
+    /// 行内改名进行中：空白处的按下不能吞掉，要让改名收口监听收到（见 handle）
+    var isInlineRenaming: Bool = false
 
     func makeNSView(context: Context) -> MarqueeHostView {
         let view = MarqueeHostView()
@@ -35,7 +37,8 @@ struct MarqueeOverlay: NSViewRepresentable {
             onBegin: onBegin,
             onSelect: onSelect,
             onEnd: onEnd,
-            onItemRightClick: onItemRightClick
+            onItemRightClick: onItemRightClick,
+            isInlineRenaming: isInlineRenaming
         )
         return view
     }
@@ -46,7 +49,8 @@ struct MarqueeOverlay: NSViewRepresentable {
             onBegin: onBegin,
             onSelect: onSelect,
             onEnd: onEnd,
-            onItemRightClick: onItemRightClick
+            onItemRightClick: onItemRightClick,
+            isInlineRenaming: isInlineRenaming
         )
     }
 }
@@ -58,6 +62,7 @@ final class MarqueeHostView: NSView {
     private var onSelect: ((Set<URL>) -> Void)?
     private var onEnd: (() -> Void)?
     private var onItemRightClick: ((URL) -> Void)?
+    private var isInlineRenaming = false
 
     private var monitor: Any?
     /// 框选起点（SwiftUI .global 坐标）
@@ -74,13 +79,15 @@ final class MarqueeHostView: NSView {
         onBegin: @escaping () -> Void,
         onSelect: @escaping (Set<URL>) -> Void,
         onEnd: @escaping () -> Void,
-        onItemRightClick: ((URL) -> Void)?
+        onItemRightClick: ((URL) -> Void)?,
+        isInlineRenaming: Bool
     ) {
         self.itemFrames = itemFrames
         self.onBegin = onBegin
         self.onSelect = onSelect
         self.onEnd = onEnd
         self.onItemRightClick = onItemRightClick
+        self.isInlineRenaming = isInlineRenaming
     }
 
     override func viewDidMoveToWindow() {
@@ -128,6 +135,10 @@ final class MarqueeHostView: NSView {
             }
             return event
         case .leftMouseDown:
+            // 改名进行中：本地事件监听是按注册顺序调用的，本覆盖层比改名收口监听
+            // 注册得早，这里若吞掉事件，改名的「点别处即提交」就永远收不到，
+            // 表现为宫格改名点空白处不退出。放行事件，交给改名监听收口。
+            if isInlineRenaming { return event }
             // 起点必须在本覆盖层范围内、且不落在任何条目上（落在条目上交给条目自己）
             guard globalFrame.contains(global) else { return event }
             let onItem = itemFrames.values.contains { $0.contains(global) }

@@ -112,7 +112,8 @@ struct FileIconGridView: View, Equatable {
                             selectionStore.replace(with: url)
                         }
                         onActivate()
-                    }
+                    },
+                    isInlineRenaming: renameRequest != nil
                 )
             )
             .onChange(of: keyboardReveal) { _, reveal in
