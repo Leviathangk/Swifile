@@ -1,3 +1,5 @@
+import AppKit
+import Foundation
 import Observation
 
 /// 单个窗格的活动状态，与文件列表内容独立观察。
@@ -40,19 +42,48 @@ final class PaneDropTarget {
     fileprivate static var hasCurrent: Bool { current != nil }
 
     private(set) var isTargeted = false
+    /// 鼠标松开兜底检查：拖放被取消/异常中断时 draggingExited 可能不来，蓝框会永远挂着
+    private var releaseWatch: Timer?
 
     func set(_ value: Bool) {
         if value {
             if let current = Self.current, current !== self {
-                current.isTargeted = false
+                current.clear()
             }
             Self.current = self
             if !isTargeted { isTargeted = true }
+            startReleaseWatch()
         } else {
-            if isTargeted { isTargeted = false }
-            if Self.current === self { Self.current = nil }
+            clear()
         }
         PaneDragActivity.shared.refresh()
+    }
+
+    private func clear() {
+        stopReleaseWatch()
+        if isTargeted { isTargeted = false }
+        if Self.current === self { Self.current = nil }
+        PaneDragActivity.shared.refresh()
+    }
+
+    private func startReleaseWatch() {
+        guard releaseWatch == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // 鼠标已经全部松开说明拖放已结束（无论成功、取消还是异常中断）
+                if NSEvent.pressedMouseButtons == 0 {
+                    self.clear()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        releaseWatch = timer
+    }
+
+    private func stopReleaseWatch() {
+        releaseWatch?.invalidate()
+        releaseWatch = nil
     }
 }
 

@@ -611,8 +611,26 @@ final class SwifileTableView: NSTableView {
     override func layout() {
         super.layout()
         syncColumnsForVisibleWidth()
+        clampHorizontalOffset()
         // 改名框是表格子视图，行位置随列宽/滚动变化，每帧重新贴一次
         renameFieldLayoutHandler?()
+    }
+
+    /// 列表/分栏表格只允许纵向滚动。
+    /// 拖拽经过其它窗格时 AppKit 的拖拽自动滚动会把源表格往横向带（表格比 clip 宽一点），
+    /// 表现为整块内容偏左、像多出了横向滚动条；这里统一把横向原点钉回 0。
+    override func autoscroll(with event: NSEvent) -> Bool {
+        let handled = super.autoscroll(with: event)
+        clampHorizontalOffset()
+        return handled
+    }
+
+    private func clampHorizontalOffset() {
+        guard let scrollView = enclosingScrollView else { return }
+        let clip = scrollView.contentView
+        guard clip.bounds.origin.x != 0 else { return }
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     /// 侧栏展开动画期间，右侧内容区只逐帧右移、宽度到动画结束才提交，
@@ -632,6 +650,8 @@ final class SwifileTableView: NSTableView {
         let center = NotificationCenter.default
         let handler: (Notification) -> Void = { [weak self] _ in
             self?.syncColumnsForVisibleWidth()
+            // 任何横向偏移都立刻归零（含拖拽自动滚动产生的偏移）
+            self?.clampHorizontalOffset()
             // 滚动或窗口尺寸变化时，改名框要跟着那一行走
             self?.renameFieldLayoutHandler?()
         }
