@@ -26,13 +26,15 @@ struct PaneView: View {
         // 分栏视图横向滚动时，祖先列会移到窗格左缘之外，不裁剪的话会画到
         // 相邻窗格、甚至半透明侧栏底下透出来。
         .clipped()
-        // 从暂存区或访达拖进来的文件默认复制到当前目录；需要移动时用暂存区的移动按钮。
+        // 拖进窗格 = 剪切粘贴：移动到当前目录（列视图/列表视图的表格自己有拖放目标，
+        // 这里覆盖图标视图空白区和分栏外的区域）。从暂存区拖进来的项在移动成功后从暂存区移除。
         // 冲突询问、结果提示统一走窗格级告警框，和右键粘贴共用同一个展示位。
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
-            PaneOperations.copyDropped(files, into: pane)
-            return true
+            return PaneOperations.drop(files, into: pane.currentDirectory, mode: .move, in: pane) { moved in
+                staging.removeItems(withIDs: moved)
+            }
         } isTargeted: { isDropTarget = $0 }
         .overlay {
             if isDropTarget {

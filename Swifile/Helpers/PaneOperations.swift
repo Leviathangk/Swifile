@@ -44,17 +44,42 @@ enum PaneOperations {
         transfer(urls: contents.urls, to: directory, mode: mode, in: pane)
     }
 
-    /// 外部拖入：一律复制；本来就在目标目录里的项直接忽略（与访达一致）。
-    static func copyDropped(_ urls: [URL], into pane: PaneState) {
-        let directory = pane.currentDirectory
-        let targetPath = directory.standardizedFileURL.path(percentEncoded: false)
+    /// 拖放：把 urls 搬运到目标目录（可以是窗格的当前目录，也可以是某个文件夹）。
+    /// 应用内拖动按「剪切粘贴」语义处理（移动）；从其它应用拖入仍按复制处理。
+    /// 目标与源相同、或把文件夹拖进它自己/子目录的项直接忽略，不报错。
+    /// - Returns: 是否有可搬运的项（false 时调用方应拒绝这次拖放）。
+    @discardableResult
+    static func drop(
+        _ urls: [URL],
+        into directory: URL,
+        mode: FileTransferMode,
+        in pane: PaneState,
+        onMoved: ((Set<URL>) -> Void)? = nil
+    ) -> Bool {
+        let target = directory.standardizedFileURL
+        let targetPath = target.path(percentEncoded: false)
         let files = urls.filter { url in
-            url.isFileURL
-                && url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
-                != targetPath
+            guard url.isFileURL else { return false }
+            let source = url.standardizedFileURL
+            let sourcePath = source.path(percentEncoded: false)
+            // 已经在目标目录里：拖来拖去没有意义
+            if source.deletingLastPathComponent().path(percentEncoded: false) == targetPath { return false }
+            // 不能把文件夹拖进它自己或它的子目录
+            if sourcePath == targetPath || targetPath.hasPrefix(sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/") {
+                return false
+            }
+            return true
         }
-        guard !files.isEmpty else { return }
-        transfer(urls: files, to: directory, mode: .copy, in: pane)
+        guard !files.isEmpty else { return false }
+        transfer(
+            urls: files,
+            to: directory,
+            mode: mode,
+            in: pane,
+            onMoved: onMoved,
+            clearClipboardOnMove: false
+        )
+        return true
     }
 
     // MARK: - 制作副本
@@ -104,14 +129,24 @@ enum PaneOperations {
         urls: [URL],
         to directory: URL,
         mode: FileTransferMode,
-        in pane: PaneState
+        in pane: PaneState,
+        onMoved: ((Set<URL>) -> Void)? = nil,
+        clearClipboardOnMove: Bool = true
     ) {
         guard !urls.isEmpty else { return }
 
         Task { @MainActor in
             let conflicts = FileTransfer.conflicts(urls: urls, to: directory)
             guard !conflicts.isEmpty else {
-                await perform(urls: urls, to: directory, mode: mode, policy: .skip, in: pane)
+                await perform(
+                    urls: urls,
+                    to: directory,
+                    mode: mode,
+                    policy: .skip,
+                    in: pane,
+                    onMoved: onMoved,
+                    clearClipboardOnMove: clearClipboardOnMove
+                )
                 return
             }
 
@@ -122,7 +157,15 @@ enum PaneOperations {
                     // 让告警框先退场，避免紧接着的结果提示被系统丢掉
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 250_000_000)
-                        await perform(urls: urls, to: directory, mode: mode, policy: policy, in: pane)
+                        await perform(
+                            urls: urls,
+                            to: directory,
+                            mode: mode,
+                            policy: policy,
+                            in: pane,
+                            onMoved: onMoved,
+                            clearClipboardOnMove: clearClipboardOnMove
+                        )
                     }
                 }
             )
@@ -134,7 +177,9 @@ enum PaneOperations {
         to directory: URL,
         mode: FileTransferMode,
         policy: FileTransferConflictPolicy,
-        in pane: PaneState
+        in pane: PaneState,
+        onMoved: ((Set<URL>) -> Void)? = nil,
+        clearClipboardOnMove: Bool = true
     ) async {
         let result = await FileTransfer.perform(
             urls: urls,
@@ -144,9 +189,12 @@ enum PaneOperations {
         )
 
         // 剪切粘贴只生效一次：否则再按一次 ⌘V 会把同一批文件再移动一遍。
-        // 有失败项时保留剪贴板，方便用户处理后重试。
-        if mode == .move, !result.succeeded.isEmpty, result.failures.isEmpty {
+        // 有失败项时保留剪贴板，方便用户处理后重试。拖拽搬运不动剪贴板。
+        if clearClipboardOnMove, mode == .move, !result.succeeded.isEmpty, result.failures.isEmpty {
             FileClipboard.clear()
+        }
+        if mode == .move, !result.succeeded.isEmpty, let onMoved {
+            onMoved(Set(result.succeeded.map(\.standardizedFileURL)))
         }
 
         if !result.placed.isEmpty {

@@ -329,6 +329,14 @@ private struct IconCell: View {
                 quickAccess: quickAccess
             )
         }
+        // 拖到文件夹上 = 移动到该文件夹（剪切粘贴语义）；文件项不接收拖放
+        .modifier(FolderDropModifier(enabled: file.isDirectory) { urls in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            return PaneOperations.drop(files, into: file.url, mode: .move, in: pane) { moved in
+                staging.removeItems(withIDs: moved)
+            }
+        })
     }
 
     /// 右键菜单作用的文件：点的是多选中的一项就带上整组，否则只作用于当前项
@@ -377,6 +385,34 @@ private struct IconCell: View {
         )
         guard !Task.isCancelled else { return }
         icon = loaded
+    }
+}
+
+// MARK: - 文件夹拖放目标
+
+/// 图标格里把文件/文件夹拖到某个文件夹上：目标文件夹作为落点，拖动时画一圈强调色描边。
+private struct FolderDropModifier: ViewModifier {
+    let enabled: Bool
+    let onDrop: ([URL]) -> Bool
+    @State private var isTargeted = false
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .dropDestination(for: URL.self) { urls, _ in
+                    onDrop(urls)
+                } isTargeted: { isTargeted = $0 }
+                .overlay {
+                    if isTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+        } else {
+            content
+        }
     }
 }
 

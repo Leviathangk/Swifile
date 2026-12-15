@@ -108,7 +108,13 @@ struct FileTableView: NSViewRepresentable, Equatable {
         tableView.allowsMultipleSelection = true
         tableView.allowsEmptySelection = true
         tableView.allowsColumnReordering = false
-        tableView.setDraggingSourceOperationMask([.copy], forLocal: false)
+        // 拖拽搬运：应用内拖动=移动（剪切粘贴），拖到其它应用时移动/复制都允许。
+        // 应用内的另外两种视图（图标格、暂存区）走 SwiftUI 拖拽，跨窗口同属应用内。
+        // 表格同时作为拖放目标：NSTableView 是独立 AppKit 视图，会挡住外层
+        // SwiftUI dropDestination 的命中，所以列表/分栏必须自己注册并实现拖放。
+        tableView.registerForDraggedTypes([.fileURL])
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: false)
 
         // 图标与名称合并在同一列：展开子项时三角、图标、名称整体右移，与访达一致
         let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
