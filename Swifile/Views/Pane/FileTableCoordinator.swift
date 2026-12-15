@@ -167,6 +167,10 @@ import Observation
 
             renameField = field
             renamingURL = file.url
+            // 右键菜单发起的改名：退出整行描边态；行选中强弱改由改名态决定
+            (tableView as? SwifileTableView)?.setContextMenuSelectionStyle(false)
+            // 强调色在改名期间降为弱化色，可见行立刻重绘才不会有一下蓝一下灰的过渡
+            refreshVisibleRows(tableView)
             installRenameClickMonitor()
 
             tableView.window?.makeFirstResponder(field)
@@ -284,6 +288,8 @@ import Observation
                 parentWindow.makeFirstResponder(tableView)
             }
             field.removeFromSuperview()
+            // 改名结束，行选中恢复强调色
+            if let tableView = self.tableView { refreshVisibleRows(tableView) }
 
             guard commit, let url else { return }
             // 名字没变就什么都不做，免得多刷一次目录
@@ -525,7 +531,7 @@ import Observation
             rowView.contextMenuStyleProvider = { [weak tableView] in
                 (tableView as? SwifileTableView)?.isContextMenuSelectionStyle ?? false
             }
-            rowView.emphasizedProvider = { [weak activity, weak tableView] in
+            rowView.emphasizedProvider = { [weak self, weak activity, weak tableView] in
                 guard let activity else { return false }
                 if isColumn {
                     // 分栏：只有第一响应者所在的表格用强调色（蓝），父列保持弱化（灰），
@@ -533,6 +539,9 @@ import Observation
                     guard let tableView else { return false }
                     return tableView.window?.firstResponder === tableView || tableView.currentEditor() != nil
                 }
+                // 改名框出现时选中弱化：这时焦点环在输入框上，行选中不再画强调色，
+                // 否则整行选中块和输入框焦点环叠成两层。与分栏改名时的表现一致。
+                if self?.renameField != nil { return false }
                 return activity.isActive && activity.hasKeyboardFocus
             }
             return rowView
