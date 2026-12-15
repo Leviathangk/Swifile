@@ -113,6 +113,9 @@ struct FileTableView: NSViewRepresentable, Equatable {
         // 表格同时作为拖放目标：NSTableView 是独立 AppKit 视图，会挡住外层
         // SwiftUI dropDestination 的命中，所以列表/分栏必须自己注册并实现拖放。
         tableView.registerForDraggedTypes([.fileURL])
+        // 表格自己的拖放反馈（整表蓝框/插入线）关掉：目标提示统一由窗格级固定边框负责，
+        // 否则拖进窗格会出现「表格一个框 + 窗格一个框」两层蓝线
+        tableView.draggingDestinationFeedbackStyle = .none
         tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: false)
 
